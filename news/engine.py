@@ -1,0 +1,195 @@
+import hashlib
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+from collections import Counter
+from functools import lru_cache
+from pathlib import Path
+from urllib.request import urlopen
+
+import numpy as np
+import pymorphy3
+
+MODEL = "multilingual-e5-small"
+REVISION = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
+MODEL_URL = f"https://huggingface.co/Xenova/{MODEL}/resolve/{REVISION}"
+TOKEN_RE = re.compile(r"[^\W_]+")
+FIELDS = ("title", "body")
+MORPH = pymorphy3.MorphAnalyzer()
+
+
+@lru_cache(maxsize=16384)
+def forms(word):
+    values = {word}
+    if re.fullmatch("[а-я]+", word) and len(word) > 2:
+        scores = Counter()
+        for variant in MORPH.parse(word):
+            scores[variant.normal_form.replace("ё", "е")] += variant.score
+        values.add(scores.most_common(1)[0][0])
+        values.update(key for key, score in scores.items() if score >= 0.15)
+    return frozenset(values)
+
+
+def tokens(value):
+    return [(word, forms(unicodedata.normalize("NFKC", word).casefold().replace("ё", "е")))
+            for word in TOKEN_RE.findall(value)]
+
+
+def locate(terms, fields):
+    matches = []
+    for term in terms:
+        needle = [norm for _, norm in tokens(term)]
+        if not needle:
+            continue
+        for field, parsed in fields.items():
+            norms = [norm for _, norm in parsed]
+            for start in range(len(parsed) - len(needle) + 1):
+                end = start + len(needle)
+                if all(actual & expected for actual, expected in zip(norms[start:end], needle)):
+                    matches.append({"term": term, "field": field,
+                                    "text": " ".join(w for w, _ in parsed[start:end])})
+                    break
+    return matches
+
+
+def prepare_model(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    files = {"tokenizer.json": "tokenizer.json", "model_quantized.onnx": "onnx/model_quantized.onnx"}
+    for name, remote in files.items():
+        path = directory / name
+        if path.is_file():
+            continue
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+            temp = Path(output.name)
+            try:
+                with urlopen(f"{MODEL_URL}/{remote}?download=true", timeout=25) as response:
+                    shutil.copyfileobj(response, output)
+                output.close()
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+
+
+class Semantics:
+    def __init__(self, db, directory):
+        self.db = db
+        self.directory = directory
+        self.session = None
+        self.tokenizer = None
+        self.lock = threading.Lock()
+        self.status = "loading"
+        self.failed_at = 0.0
+
+    def load(self):
+        with self.lock:
+            if self.session is not None:
+                return True
+            if time.monotonic() - self.failed_at < 20 and self.status == "unavailable":
+                return False
+            self.status = "loading"
+            try:
+                import onnxruntime as ort
+                from tokenizers import Tokenizer
+
+                prepare_model(self.directory)
+                tokenizer = Tokenizer.from_file(str(self.directory / "tokenizer.json"))
+                tokenizer.enable_truncation(max_length=256)
+                tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
+                options = ort.SessionOptions()
+                options.intra_op_num_threads = min(os.cpu_count() or 1, 4)
+                options.inter_op_num_threads = 1
+                session = ort.InferenceSession(str(self.directory / "model_quantized.onnx"),
+                                               sess_options=options, providers=["CPUExecutionProvider"])
+                self.tokenizer = tokenizer
+                self.session = session
+                self.status = "ready"
+                return True
+            except Exception as exc:
+                print(f"Семантическая модель: {type(exc).__name__}: {exc}", file=sys.stderr)
+                self.status = "unavailable"
+                self.failed_at = time.monotonic()
+                return False
+
+    def embed(self, texts):
+        result = {}
+        keys = {value: hashlib.sha256(f"{REVISION}:256:{value}".encode()).hexdigest()
+                for value in dict.fromkeys(texts)}
+        by_key = {key: value for value, key in keys.items()}
+        hashes = list(by_key)
+        for start in range(0, len(hashes), 400):
+            batch = hashes[start:start + 400]
+            marks = ",".join("?" for _ in batch)
+            for row in self.db.all(f"SELECT * FROM vectors WHERE key IN ({marks})", batch):
+                result[by_key[row["key"]]] = np.frombuffer(row["value"], dtype="<f4")
+        missing = [value for value in keys if value not in result]
+        if not missing:
+            return result
+        with self.lock:
+            inputs = {item.name for item in self.session.get_inputs()}
+            for start in range(0, len(missing), 12):
+                batch = missing[start:start + 12]
+                encoded = self.tokenizer.encode_batch(batch)
+                mask = np.array([item.attention_mask for item in encoded], dtype=np.int64)
+                features = {"input_ids": np.array([item.ids for item in encoded], dtype=np.int64),
+                            "attention_mask": mask, "token_type_ids": np.zeros_like(mask)}
+                hidden = self.session.run(["last_hidden_state"], {k: features[k] for k in inputs})[0]
+                vector = (hidden * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1, keepdims=True)
+                vector /= np.maximum(np.linalg.norm(vector, axis=1, keepdims=True), 1e-12)
+                rows = [(keys[text], value.astype("<f4").tobytes()) for text, value in zip(batch, vector)]
+                with self.db.connect() as conn:
+                    conn.executemany("INSERT OR IGNORE INTO vectors(key,value) VALUES(?,?)", rows)
+                result.update(zip(batch, vector))
+        return result
+
+
+def article_input(article):
+    return f"passage: {article['title']}\n{article['body'][:2500]}"
+
+
+def matching_feed(articles, rules, semantic, limit=100):
+    if not rules or not articles:
+        return []
+    topics = [rule for rule in rules if rule["kind"] == "semantic"]
+    needs_tokens = any(rule["kind"] == "keyword" or rule["excludes"] for rule in rules)
+    vectors = {}
+    if topics and semantic.status == "ready":
+        queries = [f"query: {rule['topic']}" for rule in topics]
+        vectors.update(semantic.embed(queries))
+    output = []
+    for start in range(0, len(articles), 24):
+        batch = articles[start:start + 24]
+        if vectors:
+            vectors.update(semantic.embed([article_input(article) for article in batch]))
+        for item in batch:
+            matched = []
+            fields = {field: tokens(item[field]) for field in FIELDS} if needs_tokens else {}
+            for rule in rules:
+                if locate(rule["excludes"], fields):
+                    continue
+                info = {"id": rule["id"], "title": rule["title"], "kind": rule["kind"]}
+                if rule["kind"] == "keyword":
+                    hits = locate(rule["terms"], fields)
+                    hit_count = len({hit["term"] for hit in hits})
+                    if hits and (rule["mode"] == "any" or hit_count == len(rule["terms"])):
+                        matched.append({**info, "hits": hits, "mode": rule["mode"],
+                                        "hit_count": hit_count, "term_count": len(rule["terms"]),
+                                        "engine": "Токены и леммы русского языка"})
+                elif vectors:
+                    score = float(vectors[f"query: {rule['topic']}"] @ vectors[article_input(item)])
+                    if score >= rule["threshold"]:
+                        matched.append({**info, "score": score, "threshold": rule["threshold"],
+                                        "topic": rule["topic"], "engine": MODEL})
+            if matched:
+                output.append({**item, "matches": matched})
+                if len(output) == limit:
+                    return output
+    return output
+
+
+if __name__ == "__main__":
+    prepare_model(Path(os.environ.get("NEWS_DATA", "data")) / "model")

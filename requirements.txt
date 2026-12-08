@@ -1,0 +1,9 @@
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+aiohttp>=3.10,<4
+feedparser>=6.0.11,<7
+defusedxml==0.7.1
+pymorphy3>=2.0.3,<3
+numpy>=1.26,<3
+onnxruntime>=1.20,<2
+tokenizers>=0.21,<1

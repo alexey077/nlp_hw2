@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f4">
+  <title>Сводка — личная лента новостей</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <button class="brand" data-view="feed" aria-label="Сводка, лента"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Сводка</button>
+      <nav id="navigation" aria-label="Разделы" hidden>
+        <button data-view="feed">Лента</button>
+        <button data-view="rules">Фильтры</button>
+        <button data-view="sources">Источники</button>
+        <button data-view="test">Тестовый канал</button>
+      </nav>
+      <div id="identity" class="identity" hidden><span id="user-name"></span><button id="logout" class="quiet">Выйти</button></div>
+    </div>
+  </header>
+  <main>
+    <section id="welcome" class="welcome" hidden>
+      <div class="welcome-copy">
+        <span class="eyebrow">RSS-ридер</span>
+        <h1>Новости по вашим правилам</h1>
+        <p>Подпишитесь на источники, выберите темы и узнавайте, почему каждая новость попала в ленту.</p>
+        <div class="welcome-rule" aria-hidden="true"><span>Фильтр по смыслу</span><strong>Технологии в медицине</strong><span>Алгоритм помогает врачам читать снимки</span></div>
+      </div>
+      <div class="panel auth">
+        <div class="switch" aria-label="Доступ к профилю"><button type="button" data-auth="login">Войти</button><button type="button" data-auth="register" class="current">Создать профиль</button></div>
+        <form id="auth-form">
+          <h2 id="auth-title">Создать профиль</h2>
+          <label>Имя<input name="name" autocomplete="username" minlength="2" maxlength="40" required></label>
+          <label>Пароль<input name="password" type="password" autocomplete="new-password" minlength="6" maxlength="200" required></label>
+          <small id="password-help">От 6 символов.</small>
+          <p class="error" id="auth-error" role="alert" hidden></p>
+          <button class="primary" id="auth-submit">Создать профиль</button>
+        </form>
+      </div>
+    </section>
+    <section id="workspace" hidden>
+      <div class="heading"><div><div class="eyebrow" id="section-label">Ваша подборка</div><h1 id="page-title">Лента</h1><p id="page-description"></p></div><div id="page-actions"></div></div>
+      <div id="content"></div>
+    </section>
+  </main>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <dialog id="rule-dialog">
+    <form id="rule-form">
+      <div class="dialog-heading"><h2 id="rule-title">Новый фильтр</h2><button type="button" class="close quiet" aria-label="Закрыть">×</button></div>
+      <label>Название<input name="title" placeholder="Например, Городской транспорт" minlength="2" maxlength="70" required></label>
+      <label>Способ поиска<select name="kind"><option value="keyword">По ключевым словам</option><option value="semantic">По смыслу</option></select></label>
+      <div id="keyword-fields" class="fields">
+        <label>Слова или фразы<input name="terms" placeholder="Велосипед, велодорожка" required></label>
+        <small>Разделяйте запятыми. Словоформы учитываются автоматически.</small>
+        <label>Совпадение<select name="mode"><option value="any">Подходит любое слово или фраза</option><option value="all">Нужны все слова и фразы</option></select></label>
+      </div>
+      <div id="semantic-fields" class="fields" hidden>
+        <label>Описание темы<textarea name="topic" rows="3" maxlength="400" placeholder="Например, искусственный интеллект для диагностики болезней"></textarea></label>
+        <label>Порог сходства <output id="threshold-value">0.82</output><input name="threshold" type="range" min="0.50" max="0.99" value="0.82" step="0.01"></label>
+        <small>Чем выше порог, тем ближе новость должна быть к теме.</small>
+      </div>
+      <label>Исключения <span class="optional">необязательно</span><input name="excludes" placeholder="Реклама, гороскоп"></label>
+      <label class="check"><input type="checkbox" name="enabled" checked> Фильтр включён</label>
+      <p class="error" id="rule-error" role="alert" hidden></p>
+      <div class="row end"><button type="button" class="secondary close">Отмена</button><button type="submit" class="primary">Сохранить</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
