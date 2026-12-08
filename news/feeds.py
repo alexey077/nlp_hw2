@@ -23,6 +23,10 @@ from .db import now
 logger = logging.getLogger(__name__)
 MAX_BYTES = 5 * 1024 * 1024
 CONTENT_ID_PREFIX = "content:sha256:"
+PUBLIC_DNS_URL = "https://dns.google/resolve"
+LOCAL_DNS_SUFFIXES = (
+    "localhost", "local", "localdomain", "lan", "internal", "home.arpa", "onion", "test", "invalid", "example",
+)
 DEMO = [
     ("Новый веломаршрут откроют вдоль реки", "Проект соединит два района защищённой полосой для велосипедистов. Часть пути пройдёт через набережную."),
     ("Врачи испытали метод диагностики по снимкам", "Алгоритм машинного обучения помогает рентгенологам находить ранние признаки заболеваний на изображениях."),
@@ -100,25 +104,55 @@ def web_url(value):
         raise InvalidFeed("Укажите публичный адрес RSS по HTTP или HTTPS.") from exc
 
 
-def public_host(host):
+def public_ip(host):
     try:
         ip = ipaddress.ip_address(host.split("%", 1)[0])
     except ValueError:
-        return
-    if not ip.is_global or ip.is_multicast or ip.is_reserved:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
+
+
+def public_host(host):
+    if public_ip(host) is False:
         raise InvalidFeed("Канал должен быть доступен по публичному адресу.")
+
+
+async def dns_answers(session, host, family):
+    record_type = 1 if family == socket.AF_INET else 28
+    try:
+        async with session.get(PUBLIC_DNS_URL, params={"name": host, "type": record_type},
+                               allow_redirects=False) as response:
+            if response.status != 200:
+                return []
+            data = await response.json()
+    except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or data.get("Status") != 0:
+        return []
+    return [(family, record["data"]) for record in data.get("Answer", [])
+            if record["type"] == record_type and public_ip(record["data"])]
 
 
 class PublicResolver(AbstractResolver):
     async def resolve(self, host, port=0, family=socket.AF_UNSPEC):
         loop = asyncio.get_running_loop()
         infos = await loop.getaddrinfo(host, port, family=family, type=socket.SOCK_STREAM)
-        results = []
-        for af, _, proto, _, addr in infos:
-            public_host(addr[0])
-            results.append({"hostname": host, "host": addr[0], "port": port,
-                            "family": af, "proto": proto, "flags": socket.AI_NUMERICHOST})
-        return results
+        addresses = [(af, addr[0]) for af, _, _, _, addr in infos if public_ip(addr[0])]
+        domain = host.rstrip(".").lower()
+        local_domain = any(domain == suffix or domain.endswith("." + suffix) for suffix in LOCAL_DNS_SUFFIXES)
+        if not addresses and public_ip(domain) is None and "." in domain and not local_domain:
+            # A local DNS service may return a synthetic address for a public domain.
+            families = (socket.AF_INET, socket.AF_INET6) if family == socket.AF_UNSPEC else (family,)
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
+                answers = await asyncio.gather(*(dns_answers(session, domain, af) for af in families))
+            addresses = [address for answer in answers for address in answer]
+        if not addresses:
+            raise InvalidFeed("DNS вернул локальный или служебный адрес. Проверьте настройки DNS или VPN и повторите попытку.")
+        return [{"hostname": host, "host": ip, "port": port, "family": af,
+                 "proto": socket.IPPROTO_TCP, "flags": socket.AI_NUMERICHOST}
+                for af, ip in dict.fromkeys(addresses)]
 
     async def close(self):
         pass

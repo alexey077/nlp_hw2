@@ -403,7 +403,7 @@ def create_app(data_dir=None, interval=None):
         source = db.one("SELECT * FROM sources WHERE kind='personal' AND url=?", (slug,))
         if not source:
             raise HTTPException(404)
-        return Response(aggregator.rss(source, str(request.url)), media_type="application/rss+xml",
+        return Response(aggregator.rss(source, str(request.url)), media_type="application/rss+xml; charset=utf-8",
                         headers={"Cache-Control": "no-store"})
 
     return app

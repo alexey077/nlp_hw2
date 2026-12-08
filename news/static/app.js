@@ -312,13 +312,15 @@ function publicationResult(publication) {
 async function renderTest(ticket, publication) {
   const data = await api('test-channel');
   if (ticket !== epoch) return;
+  const posts = data.posts.map(post => `<article class="panel card"><small>${escape(when(post.published))}</small><h3>${escape(post.title)}</h3><p>${escape(post.body)}</p></article>`).join('');
   content.innerHTML = `<div class="layout"><div class="stack"><div class="panel section-panel"><h2>Новая статья</h2><form id="post-form">
     <label>Заголовок<input name="title" minlength="3" maxlength="300" required></label>
     <label>Текст<textarea name="body" rows="6" minlength="3" maxlength="8000" required></textarea></label>
     <p class="error" role="alert" hidden></p><div class="row"><button class="primary">Опубликовать</button><button type="button" class="secondary" data-action="fill-post">Заполнить примером</button></div></form>${publicationResult(publication)}</div>
-    ${data.posts.map(post => `<article class="panel card"><small>${escape(when(post.published))}</small><h3>${escape(post.title)}</h3><p>${escape(post.body)}</p></article>`).join('')}</div>
+    ${posts ? `<section class="stack" id="test-publications" tabindex="-1" aria-labelledby="test-publications-title"><h2 id="test-publications-title">Публикации</h2>${posts}</section>` : ''}</div>
     <aside class="panel section-panel"><h2>Адрес RSS</h2><label>Ссылка<input class="rss-url" id="rss-url" value="${escape(data.url)}" readonly></label>
-    <div class="row"><button class="secondary" data-action="copy-rss">Копировать</button><a class="link" href="${escape(data.url)}" target="_blank" rel="noopener">Открыть RSS ↗</a></div>
+    <div class="row"><button class="secondary" data-action="copy-rss">Скопировать RSS-ссылку</button>
+    ${posts ? '<button class="secondary" data-action="show-publications">К публикациям</button>' : ''}</div>
     ${data.subscribed ? '<small>Канал есть в ваших подписках.</small>' : '<button class="primary" data-action="subscribe-personal">Подписаться на свой RSS</button>'}</aside></div>`;
 }
 
@@ -543,12 +545,20 @@ document.addEventListener('click', event => {
       }
     }
     if (action === 'subscribe-personal') await api('sources', 'POST', {url: $('rss-url').value});
+    if (action === 'show-publications') {
+      const posts = $('test-publications');
+      posts.focus({preventScroll: true});
+      posts.scrollIntoView();
+      return;
+    }
     if (action === 'copy-rss') {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText($('rss-url').value);
+      const input = $('rss-url');
+      try {
+        await navigator.clipboard.writeText(input.value);
         notify('Ссылка скопирована.');
-      } else {
-        $('rss-url').select();
+      } catch {
+        input.focus();
+        input.select();
         notify('Ссылка выделена. Скопируйте её.');
       }
       return;

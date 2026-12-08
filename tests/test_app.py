@@ -1,10 +1,12 @@
+import asyncio
 import json
 import os
+import socket
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from xml.etree import ElementTree as XML
 
 from fastapi.testclient import TestClient
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient
 from news.app import create_app
 from news.db import Database
 from news.engine import Semantics, matching_feed, preview_rule
-from news.feeds import UnavailableFeed, make_rss, parse_feed
+from news.feeds import InvalidFeed, PublicResolver, UnavailableFeed, make_rss, parse_feed
 
 
 EXTERNAL = b'''<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
@@ -89,7 +91,9 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual({hit['text'] for hit in hits}, {'Велосипеды', 'парке'})
                 rss = first.get(personal)
                 self.assertEqual(rss.status_code, 200)
+                self.assertEqual(rss.headers['content-type'], 'application/rss+xml; charset=utf-8')
                 self.assertEqual(len(XML.fromstring(rss.content).findall('./channel/item')), 4)
+                self.assertIn('Велосипеды в парке', rss.text)
                 source = first.post('/api/sources', json={'url': 'https://example.org/city.atom'})
                 source_id = source.json()['id']
                 rule(first, terms=['tram'])
@@ -302,3 +306,45 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(preview['matched'], len(filtered))
             reasons = {item['reason'] for item in preview['rejected']}
             self.assertEqual(reasons, {'below_threshold', 'excluded_topic'})
+
+
+class SourceResolution(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_system_answers_use_public_address(self):
+        records = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('198.18.0.5', 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('178.248.237.68', 443)),
+        ]
+        with patch.object(asyncio.get_running_loop(), 'getaddrinfo', new=AsyncMock(return_value=records)), patch(
+            'news.feeds.dns_answers', new_callable=AsyncMock
+        ) as fallback:
+            results = await PublicResolver().resolve('habr.com', 443)
+        fallback.assert_not_awaited()
+        self.assertEqual([row['host'] for row in results], ['178.248.237.68'])
+
+    async def test_public_dns_for_synthetic_address(self):
+        records = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('198.18.0.5', 443))]
+        answer = MagicMock(status=200)
+        answer.json = AsyncMock(return_value={'Status': 0, 'Answer': [
+            {'type': 5, 'data': 'cdn.habr.com.'},
+            {'type': 1, 'data': '178.248.237.68'},
+            {'type': 1, 'data': '198.18.0.5'},
+        ]})
+        session = MagicMock()
+        session.get.return_value.__aenter__.return_value = answer
+        factory = MagicMock()
+        factory.return_value.__aenter__.return_value = session
+        with patch.object(asyncio.get_running_loop(), 'getaddrinfo', new=AsyncMock(return_value=records)), patch(
+            'news.feeds.aiohttp.ClientSession', factory
+        ):
+            results = await PublicResolver().resolve('habr.com', 443, socket.AF_INET)
+        self.assertEqual([row['host'] for row in results], ['178.248.237.68'])
+        self.assertEqual(session.get.call_args.kwargs['params'], {'name': 'habr.com', 'type': 1})
+
+    async def test_local_domain_is_not_sent_to_public_dns(self):
+        records = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.168.1.1', 443))]
+        with patch.object(asyncio.get_running_loop(), 'getaddrinfo', new=AsyncMock(return_value=records)), patch(
+            'news.feeds.dns_answers', new_callable=AsyncMock
+        ) as fallback:
+            with self.assertRaises(InvalidFeed):
+                await PublicResolver().resolve('rss.local', 443)
+        fallback.assert_not_awaited()
