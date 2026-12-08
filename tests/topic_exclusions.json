@@ -1,0 +1,38 @@
+[
+  {
+    "title": "PostgreSQL в эксплуатации",
+    "exclude_topic": "Отдельные СУБД и хранилища ключей и значений, прикладные функции и выпуск обновлений 1С, восстановление дисковых массивов",
+    "items": [
+      {"relevant": true, "title": "Как выбрать узел для резервного копирования кластера", "body": "Разбирается, с какого сервера снимать резервную копию через pg_probackup и как проверить, что она создана.", "source": "https://habr.com/ru/articles/1115554/"},
+      {"relevant": true, "title": "Секции таблиц создаются автоматически по расписанию", "body": "Автор описывает настройку партиций PostgreSQL без расширения pg_partman и возникающие при этом сбои.", "source": "https://habr.com/ru/articles/1114596/"},
+      {"relevant": true, "title": "Проверка скорости операций с числовыми полями", "body": "Команда оценивает, как можно ускорить работу с типом numeric внутри ядра PostgreSQL.", "source": "https://habr.com/ru/companies/tantor/articles/1114124/"},
+      {"relevant": true, "title": "Блокировки строк при SELECT FOR UPDATE", "body": "На примерах Go разобраны режимы блокировки строк и конфликты транзакций в PostgreSQL.", "source": "https://habr.com/ru/articles/1112922/"},
+      {"relevant": false, "title": "Учебная площадка для SQL и MongoDB", "body": "Пользователям предлагают упражнения по запросам и работе с ORM без установки инструментов.", "source": "https://habr.com/ru/articles/1114042/"},
+      {"relevant": false, "title": "Как ИИ помогает специалисту по производительности 1С", "body": "Обзор применения помощников при поиске причин медленной работы прикладной системы.", "source": "https://habr.com/ru/companies/softpoint/articles/1113940/"},
+      {"relevant": false, "title": "Инженеры перенастроили Greenplum под тяжёлые вставки", "body": "В разборе описаны расходы памяти и временных файлов при вставке в отдельной аналитической СУБД.", "source": "https://habr.com/ru/companies/rtlabs/articles/1111816/"},
+      {"relevant": false, "title": "Признаки нестабильной установки n8n", "body": "Список проверок, которые помогают заранее заметить сбой платформы автоматизации процессов.", "source": "https://habr.com/ru/articles/1114672/"}
+    ]
+  },
+  {
+    "title": "ИИ в разработке кода",
+    "exclude_topic": "Подготовка и разметка данных, дизайн интерфейсов, генерация обычного текста, собеседования и хранение паролей"
+  },
+  {
+    "title": "Мониторинг и разбор сбоев",
+    "exclude_topic": "Строительство и физическое устройство дата-центров, размещение серверов, курсы по Kubernetes и планирование вычислений"
+  },
+  {
+    "title": "Снимки звёзд и галактик из космоса",
+    "exclude_topic": "Космические аппараты для исследования астероидов и планет, измерения солнечного ветра и съёмка поверхности Земли",
+    "items": [
+      {"relevant": true, "title": "У спиральной галактики различили множество ярких источников", "body": "Снимки NGC 1672 от Hubble и Webb показывают молодые звёзды вдоль рукавов.", "source": "https://science.nasa.gov/missions/hubble/hubble-captures-a-galaxy-with-many-lights/"},
+      {"relevant": true, "title": "Яркие молодые светила меняют облако газа в Скорпионе", "body": "Инфракрасное изображение Webb показывает скопление Pismis 24 и полость, которую формируют излучение и звёздный ветер.", "source": "https://science.nasa.gov/missions/webb/glittering-glimpse-of-star-birth-from-nasas-webb-telescope/"},
+      {"relevant": true, "title": "В галактическом скоплении удалось различить далёкие звёзды", "body": "Комбинация оптических и инфракрасных наблюдений MACS 0416 позволила заметить объекты, усиленные гравитационной линзой.", "source": "https://science.nasa.gov/asset/webb/macs-0416-hubble-acs-and-wfc3-webb-nircam-image/"},
+      {"relevant": true, "title": "Найдены небольшие галактики ранней Вселенной", "body": "Наблюдения Webb указали на десятки молодых галактик, сыгравших роль в изменении среды ранней Вселенной.", "source": "https://science.nasa.gov/missions/webb/nasas-webb-uncovers-galaxy-population-driving-cosmic-renovation/"},
+      {"relevant": false, "title": "Зонд собирается исследовать ледяной спутник Юпитера", "body": "Europa Clipper должен оценить условия подо льдом и выяснить, может ли среда Европы поддерживать жизнь.", "source": "https://science.nasa.gov/mission/europa-clipper/"},
+      {"relevant": false, "title": "Орбитальный радар отслеживает изменения суши и льда", "body": "Программа NISAR измеряет, как меняется поверхность Земли, и позволяет следить за динамикой экосистем.", "source": "https://science.nasa.gov/mission/nisar/"},
+      {"relevant": false, "title": "Зонд исследует потоки плазмы возле Солнца", "body": "Parker Solar Probe измеряет свойства солнечной короны и частиц солнечного ветра.", "source": "https://science.nasa.gov/mission/parker-solar-probe/"},
+      {"relevant": false, "title": "Образцы Бенну доставлены на Землю", "body": "Материал с астероида помогает исследовать состав ранней Солнечной системы.", "source": "https://science.nasa.gov/mission/osiris-rex/osiris-rex-faq/"}
+    ]
+  }
+]

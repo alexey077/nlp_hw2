@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from news.app import create_app
 from news.db import Database
-from news.engine import Semantics, matching_feed
+from news.engine import Semantics, matching_feed, preview_rule
 from news.feeds import make_rss, parse_feed
 
 
@@ -102,11 +102,25 @@ class Acceptance(unittest.TestCase):
                                                                          'terms': ['парк']}).status_code, 404)
                 self.assertEqual(feed(first), [])
                 self.assertEqual(first.get('/api/feed', params={'source_id': personal_source}).status_code, 404)
+                draft = {'kind': 'keyword', 'terms': ['BICYCLE'], 'source_id': personal_source}
+                self.assertEqual(first.post('/api/rules/preview', json=draft).status_code, 404)
                 source = first.post('/api/sources', json={'url': 'https://example.org/city.atom'})
                 self.assertEqual(source.status_code, 201)
                 self.assertIsNone(source.json()['error'])
                 self.assertEqual(source.json()['id'], source_id)
                 self.assertEqual(source.json()['entries'], 2)
+                draft['source_id'] = source_id
+                rules_before = first.get('/api/rules').json()
+                preview = first.post('/api/rules/preview', json=draft).json()
+                self.assertEqual((preview['checked'], preview['matched']), (2, 1))
+                self.assertEqual(preview['accepted'][0]['title'], 'New bicycle route')
+                self.assertEqual(preview['rejected'][0]['reason'], 'missing_words')
+                rejected = first.post('/api/rules/preview', json={**draft, 'excludes': ['route']}).json()
+                self.assertEqual(rejected['matched'], 0)
+                self.assertEqual([item['reason'] for item in rejected['rejected']], ['missing_words', 'excluded_words'])
+                pending = first.post('/api/rules/preview', json={**draft, 'kind': 'semantic', 'topic': 'Транспорт'}).json()
+                self.assertEqual((pending['semantic'], pending['checked']), ('unavailable', 0))
+                self.assertEqual(first.get('/api/rules').json(), rules_before)
                 empty = first.post('/api/sources', json={'url': 'https://example.org/empty'}).json()
                 self.assertEqual((empty['entries'], empty['error']), (0, None))
                 broken = first.post('/api/sources', json={'url': 'https://example.org/broken'})
@@ -173,3 +187,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual([item['title'] for item in filtered if item['relevant']],
                              [item['title'] for item in lunar['items'] if item['relevant']])
             self.assertEqual(filtered[0]['matches'][0]['exclusion']['topic'], lunar['exclude_topic'])
+            preview = preview_rule(lunar['items'], {**topic, 'exclude_topic': lunar['exclude_topic']}, engine)
+            self.assertEqual(preview['matched'], len(filtered))
+            reasons = {item['reason'] for item in preview['rejected']}
+            self.assertEqual(reasons, {'below_threshold', 'excluded_topic'})

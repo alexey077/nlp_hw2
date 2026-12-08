@@ -126,6 +126,28 @@ def check_search(engine):
         if example:
             item, score = example
             print(f"{label}: {score:.3f} — {item['title']} ({item['source']})")
+    check_topic_exclusions(engine, groups)
+
+
+def check_topic_exclusions(engine, groups):
+    settings = json.loads(Path(__file__).with_name('topic_exclusions.json').read_text(encoding='utf-8'))
+    original = {group['title']: group for group in groups}
+    comparisons = {'48 материалов для подбора исключений': ([], []), '16 новых материалов для проверки': ([], [])}
+    original_urls = {item['source'] for group in groups for item in group['items']}
+    for group in settings:
+        title = group['title']
+        rule = {'id': 1, 'title': title, 'kind': 'semantic', 'topic': original[title]['topic'],
+                'threshold': .82, 'excludes': []}
+        new_items = group.get('items', [])
+        assert not any(item['source'] in original_urls for item in new_items)
+        for items, (base_rows, exclusion_rows) in zip((original[title]['items'], new_items), comparisons.values()):
+            for rows, candidate in ((base_rows, rule), (exclusion_rows, {**rule, 'exclude_topic': group['exclude_topic']})):
+                shown = {item['source'] for item in matching_feed(items, [candidate], engine)}
+                rows.extend((item['relevant'], item['source'] in shown) for item in items)
+    for label, (base_rows, exclusion_rows) in comparisons.items():
+        print(f'\n{label}, порог 0.82')
+        print_metrics('Без исключений', base_rows)
+        print_metrics('С исключениями', exclusion_rows)
 
 
 if __name__ == '__main__':

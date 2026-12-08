@@ -2,10 +2,14 @@ const $ = id => document.getElementById(id);
 const content = $('content');
 const dialog = $('rule-dialog');
 const ruleForm = $('rule-form');
+const previewSource = $('preview-source');
+const previewButton = $('preview-button');
 let user = null;
 let view = 'feed';
 let authMode = 'register';
 let editing = null;
+let dialogVersion = 0;
+let previewVersion = 0;
 let ruleRows = [];
 let epoch = 0;
 let feedBusy = false;
@@ -133,14 +137,15 @@ async function showView(name, {sourceId = null, articleId = null, publication = 
   }
 }
 
-function explain(match) {
+function explain(match, showName = true) {
+  const name = showName ? `<strong>${escape(match.title)}</strong> · ` : '';
   if (match.kind === 'semantic') {
     const exclusion = match.exclusion;
     const note = exclusion ? `<br>Сходство с исключаемой темой «${escape(exclusion.topic)}» ${exclusion.score.toFixed(3)}. Допуск между оценками ${exclusion.margin.toFixed(3)}.` : '';
-    return `<li><strong>${escape(match.title)}</strong> · по смыслу<br>Тема: ${escape(match.topic)}<br>Косинусное сходство ${match.score.toFixed(3)}, порог ${match.threshold.toFixed(3)}. Модель ${escape(match.engine)}.${note}</li>`;
+    return `<li>${name}по смыслу<br>Тема: ${escape(match.topic)}<br>Косинусное сходство ${match.score.toFixed(3)}, порог ${match.threshold.toFixed(3)}. Модель ${escape(match.engine)}.${note}</li>`;
   }
   const hits = match.hits.map(hit => `«${escape(hit.text)}» (${hit.field === 'title' ? 'заголовок' : 'описание'})`).join(', ');
-  return `<li><strong>${escape(match.title)}</strong> · по словам<br>${hits}<br>${match.mode === 'all' ? 'Все слова' : 'Любое слово'} · совпало ${match.hit_count} из ${match.term_count}. ${escape(match.engine)}.</li>`;
+  return `<li>${name}по словам<br>${hits}<br>${match.mode === 'all' ? 'Все слова' : 'Любое слово'} · совпало ${match.hit_count} из ${match.term_count}. ${escape(match.engine)}.</li>`;
 }
 
 function articleCard(item) {
@@ -149,7 +154,7 @@ function articleCard(item) {
     <h2>${escape(item.title)}</h2>
     ${item.body ? `<p>${escape(item.body.length > 420 ? `${item.body.slice(0, 420)}…` : item.body)}</p>` : ''}
     <div class="row">${item.matches.map(match => `<span class="badge ${match.kind}">${escape(match.title)}</span>`).join('')}</div>
-    <details class="explain" data-article="${item.id}"><summary>Почему показана</summary><ul>${item.matches.map(explain).join('')}</ul></details>
+    <details class="explain" data-article="${item.id}"><summary>Почему показана</summary><ul>${item.matches.map(match => explain(match)).join('')}</ul></details>
     ${item.link ? `<a class="link" href="${escape(item.link)}" target="_blank" rel="noopener noreferrer">Читать в источнике ↗</a>` : ''}
   </article>`;
 }
@@ -235,7 +240,7 @@ function sourceCard(source, active) {
     <div class="row between"><span class="badge ${style}">${status}</span><small>${count}</small></div>
     <h2>${escape(source.title)}</h2>${source.url ? `<p class="source-url">${escape(source.url)}</p>` : ''}
     ${source.error ? `<p class="error">${escape(source.error)}</p>` : ''}
-    ${titles ? `<details class="explain" ${active ? 'open' : ''}><summary>${source.error || source.entries === 0 ? 'Последние сохранённые заголовки' : 'Последние заголовки'}</summary><ul class="source-titles">${titles}</ul><button class="secondary" data-action="new-rule">Добавить фильтр</button></details>` : ''}
+    ${titles ? `<details class="explain" ${active ? 'open' : ''}><summary>${source.error || source.entries === 0 ? 'Последние сохранённые заголовки' : 'Последние заголовки'}</summary><ul class="source-titles">${titles}</ul><button class="secondary" data-action="new-rule" data-id="${source.id}">Добавить фильтр</button></details>` : ''}
     <div class="row between source-detail"><small>${source.checked ? `Проверено ${escape(when(source.checked))}` : ''}</small><div class="row"><button class="secondary" data-action="source-feed" data-id="${source.id}">Показать в ленте</button>${source.kind === 'external' ? `<button class="secondary" data-action="refresh-source" data-id="${source.id}">Проверить</button>` : ''}<button class="danger" data-action="remove-source" data-id="${source.id}">Отписаться</button></div></div>
   </article>`;
 }
@@ -292,7 +297,8 @@ function showFields() {
   $('threshold-value').textContent = Number(ruleForm.elements.threshold.value).toFixed(2);
 }
 
-function openRule(rule = {}, edit = false) {
+function openRule(rule = {}, edit = false, sourceId = null) {
+  const version = ++dialogVersion;
   editing = edit ? rule.id : null;
   $('rule-title').textContent = edit ? 'Изменить фильтр' : 'Новый фильтр';
   ruleForm.reset();
@@ -302,14 +308,89 @@ function openRule(rule = {}, edit = false) {
     if (field === 'enabled') input.checked = value;
     else input.value = Array.isArray(value) ? value.join(', ') : value;
   }
+  previewSource.replaceChildren(new Option('Все подписки', ''));
+  clearPreview();
   showFields();
   formError($('rule-error'));
   dialog.showModal();
+  api('sources').then(sources => {
+    if (!dialog.open || version !== dialogVersion) return;
+    for (const source of sources) previewSource.add(new Option(source.title, source.id));
+    if (sourceId && sources.some(source => source.id === sourceId) && !previewSource.value) {
+      if ($('preview-status').textContent) clearPreview('Источник выбран. Проверьте фильтр снова.');
+      previewSource.value = String(sourceId);
+    }
+  }).catch(() => {});
 }
 
 function splitTerms(text) {
   return text.split(/[,;\n]+/).map(term => term.trim()).filter(Boolean);
 }
+
+function rulePayload() {
+  const fields = ruleForm.elements;
+  return {title: fields.title.value, kind: fields.kind.value, terms: splitTerms(fields.terms.value),
+    excludes: splitTerms(fields.excludes.value), mode: fields.mode.value, topic: fields.topic.value,
+    exclude_topic: fields.exclude_topic.value, threshold: Number(fields.threshold.value), enabled: fields.enabled.checked};
+}
+
+function previewStatus(message, failed = false) {
+  const status = $('preview-status');
+  status.textContent = message;
+  status.hidden = !message;
+  status.classList.toggle('error', failed);
+}
+
+function clearPreview(message = '') {
+  previewVersion++;
+  previewButton.disabled = false;
+  $('preview-results').replaceChildren();
+  previewStatus(message);
+}
+
+function rejectionReason({reason, evidence}) {
+  if (reason === 'excluded_words') {
+    return `<li>Найдены исключения: ${evidence.hits.map(hit => `«${escape(hit.text)}»`).join(', ')}.</li>`;
+  }
+  if (reason === 'missing_words') {
+    const missing = evidence.missing.map(term => `«${escape(term)}»`).join(', ');
+    return `<li>Совпало ${evidence.hit_count} из ${evidence.term_count}. Не найдены ${missing}.</li>`;
+  }
+  const scores = `Сходство ${evidence.score.toFixed(3)}, порог ${evidence.threshold.toFixed(3)}.`;
+  if (reason === 'excluded_topic') {
+    return `<li>${scores} Тема «${escape(evidence.exclusion.topic)}» ближе (${evidence.exclusion.score.toFixed(3)}).</li>`;
+  }
+  return `<li>${scores} Сходство ниже порога.</li>`;
+}
+
+function previewGroup(title, articles) {
+  if (!articles.length) return '';
+  return `<div class="preview-group"><h4>${title}</h4>${articles.map(item => `<article class="preview-item"><strong>${escape(item.title)}</strong><small>${escape(item.source)}</small><ul>${item.reason ? rejectionReason(item) : explain(item.evidence, false)}</ul></article>`).join('')}</div>`;
+}
+
+previewButton.addEventListener('click', async () => {
+  const payload = rulePayload();
+  clearPreview();
+  const version = previewVersion;
+  previewButton.disabled = true;
+  previewStatus('Проверяем последние новости…');
+  try {
+    const result = await api('rules/preview', 'POST', {...payload, title: 'Предпросмотр', source_id: Number(previewSource.value) || null});
+    if (!dialog.open || version !== previewVersion) return;
+    if (payload.kind === 'semantic' && result.semantic !== 'ready') {
+      previewStatus(result.semantic === 'loading' ? 'Модель ещё загружается. Повторите проверку чуть позже.' : 'Семантическая модель недоступна.');
+    } else if (!result.checked) {
+      previewStatus('Пока нет статей для проверки. Добавьте RSS или опубликуйте статью в тестовом канале.');
+    } else {
+      previewStatus(`Проверено ${result.checked} · Подошло ${result.matched}`);
+      $('preview-results').innerHTML = previewGroup('Примеры совпадений', result.accepted) + previewGroup('Примеры отсеянных новостей', result.rejected);
+    }
+  } catch (error) {
+    if (dialog.open && version === previewVersion) previewStatus(error.message, true);
+  } finally {
+    if (version === previewVersion) previewButton.disabled = false;
+  }
+});
 
 $('auth-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -326,17 +407,17 @@ $('logout').addEventListener('click', event => busy(event.currentTarget, async (
   showAuth('login');
 }));
 
-ruleForm.addEventListener('input', showFields);
+ruleForm.addEventListener('input', event => {
+  showFields();
+  if (!['title', 'enabled'].includes(event.target.name) && $('preview-status').textContent) {
+    clearPreview('Настройки изменились. Проверьте фильтр снова.');
+  }
+});
 ruleForm.addEventListener('submit', event => {
   event.preventDefault();
   busy(ruleForm.querySelector('[type=submit]'), async () => {
-    const fields = ruleForm.elements;
-    const payload = {title: fields.title.value, kind: fields.kind.value, terms: splitTerms(fields.terms.value),
-      excludes: splitTerms(fields.excludes.value), mode: fields.mode.value, topic: fields.topic.value,
-      exclude_topic: fields.exclude_topic.value,
-      threshold: Number(fields.threshold.value), enabled: fields.enabled.checked};
     try {
-      await api(editing ? `rules/${editing}` : 'rules', editing ? 'PUT' : 'POST', payload);
+      await api(editing ? `rules/${editing}` : 'rules', editing ? 'PUT' : 'POST', rulePayload());
       dialog.close();
       notify('Фильтр сохранён.');
       await showView(view, view === 'feed' ? feedSelection : {});
@@ -378,7 +459,7 @@ document.addEventListener('click', event => {
   const {action, id} = button.dataset;
   if (!action) return;
   const rule = ruleRows.find(row => row.id === Number(id));
-  if (action === 'new-rule') return openRule();
+  if (action === 'new-rule') return openRule({}, false, Number(id) || (view === 'feed' ? feedSelection.sourceId : null));
   if (action === 'example-keyword') return openRule(examples.keyword);
   if (action === 'example-semantic') return openRule(examples.semantic);
   if (action === 'edit-rule' && rule) return openRule(rule, true);

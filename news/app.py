@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .db import Database, decode_rule, now
-from .engine import Semantics, matching_feed, tokens
+from .engine import Semantics, matching_feed, preview_rule, tokens
 from .feeds import Aggregator, post_guid, web_url
 
 STATIC = Path(__file__).parent / "static"
@@ -56,6 +56,11 @@ class RuleInput(Input):
     enabled: bool = True
 
 
+class PreviewInput(RuleInput):
+    title: str = Field(default="Предпросмотр", min_length=2, max_length=70)
+    source_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
 def secret_hash(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -72,7 +77,7 @@ def make_session(db, response, user_id, secure):
     response.set_cookie(COOKIE, token, max_age=SESSION_AGE, httponly=True, samesite="strict", secure=secure)
 
 
-def rule_values(data):
+def normalized_rule(data):
     def clean(values):
         terms = list(dict.fromkeys(value.strip().casefold() for value in values if value.strip()))
         if any(len(term) > 100 or not tokens(term) for term in terms):
@@ -87,8 +92,13 @@ def rule_values(data):
     exclude_topic = data.exclude_topic if data.kind == "semantic" else ""
     if exclude_topic and exclude_topic.casefold() == data.topic.casefold():
         raise HTTPException(422, "Укажите другую тему для исключения.")
-    return (data.title, data.kind, json.dumps(terms), json.dumps(excludes),
-            data.mode, data.topic, data.threshold, int(data.enabled), exclude_topic)
+    return {**data.model_dump(exclude={"source_id"}), "terms": terms, "excludes": excludes, "exclude_topic": exclude_topic}
+
+
+def rule_values(data):
+    rule = normalized_rule(data)
+    return (rule["title"], rule["kind"], json.dumps(rule["terms"]), json.dumps(rule["excludes"]),
+            rule["mode"], rule["topic"], rule["threshold"], int(rule["enabled"]), rule["exclude_topic"])
 
 
 def create_app(data_dir=None, interval=None):
@@ -152,6 +162,17 @@ def create_app(data_dir=None, interval=None):
 
     def is_subscribed(user_id, source_id):
         return db.one("SELECT 1 FROM subscriptions WHERE user_id=? AND source_id=?", (user_id, source_id)) is not None
+
+    def check_subscription(user_id, source_id):
+        if source_id is not None and not is_subscribed(user_id, source_id):
+            raise HTTPException(404, "Источник не найден в ваших подписках.")
+
+    def subscribed_articles(user_id, source_id, article_id=None, limit=600):
+        return db.all("""SELECT a.*, s.title AS source FROM articles a JOIN sources s ON s.id=a.source_id
+                         JOIN subscriptions u ON u.source_id=s.id WHERE u.user_id=?
+                         AND (? IS NULL OR a.source_id=?) AND (? IS NULL OR a.id=?)
+                         ORDER BY a.published DESC,a.id DESC LIMIT ?""",
+                      (user_id, source_id, source_id, article_id, article_id, limit))
 
     def active_rules(user_id):
         return [decode_rule(row) for row in db.all("SELECT * FROM rules WHERE user_id=? AND enabled=1 ORDER BY id", (user_id,))]
@@ -269,6 +290,18 @@ def create_app(data_dir=None, interval=None):
     def rules(user=Depends(get_user)):
         return [decode_rule(row) for row in db.all("SELECT * FROM rules WHERE user_id=? ORDER BY id", (user["id"],))]
 
+    @app.post("/api/rules/preview")
+    async def preview(data: PreviewInput, user=Depends(get_user)):
+        check_subscription(user["id"], data.source_id)
+        rule = {"id": None, **normalized_rule(data)}
+        articles = subscribed_articles(user["id"], data.source_id, limit=60)
+        async with feed_slots:
+            status = semantic.status
+            if rule["kind"] == "semantic" and status != "ready":
+                return {"semantic": status, "checked": 0, "matched": 0, "accepted": [], "rejected": []}
+            result = await asyncio.to_thread(preview_rule, articles, rule, semantic)
+        return {"semantic": status, **result}
+
     @app.post("/api/rules", status_code=201)
     def create_rule(data: RuleInput, user=Depends(get_user)):
         values = rule_values(data)
@@ -291,14 +324,9 @@ def create_app(data_dir=None, interval=None):
 
     @app.get("/api/feed")
     async def user_feed(source_id: int | None = None, article_id: int | None = None, user=Depends(get_user)):
-        if source_id is not None and not is_subscribed(user["id"], source_id):
-            raise HTTPException(404, "Источник не найден в ваших подписках.")
+        check_subscription(user["id"], source_id)
         active = active_rules(user["id"])
-        articles = db.all("""SELECT a.*, s.title AS source FROM articles a JOIN sources s ON s.id=a.source_id
-                             JOIN subscriptions u ON u.source_id=s.id WHERE u.user_id=?
-                             AND (? IS NULL OR a.source_id=?) AND (? IS NULL OR a.id=?)
-                             ORDER BY a.published DESC,a.id DESC LIMIT 600""",
-                          (user["id"], source_id, source_id, article_id, article_id)) if active else []
+        articles = subscribed_articles(user["id"], source_id, article_id) if active else []
         matched, status = await filter_articles(articles, active)
         return {"articles": matched, "semantic": status, "active_rules": len(active),
                 "active_topics": sum(rule["kind"] == "semantic" for rule in active), "scanned": len(articles)}

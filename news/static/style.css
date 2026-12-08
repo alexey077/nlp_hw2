@@ -12,3 +12,4 @@ dialog{border:1px solid var(--line);border-radius:16px;box-shadow:0 22px 80px #1
 @media(max-width:850px){.source-form-panel{top:132px}}
 @media(max-width:660px){.source-form-panel{order:-1;position:static}}
 .publication-result{display:grid;gap:10px;justify-items:start}.summary strong{overflow-wrap:anywhere}
+.rule-preview{border-top:1px solid var(--line);padding-top:13px;display:grid;gap:10px}.preview-controls{align-items:end}.preview-controls label{flex:1;min-width:145px}.preview-controls select{min-height:40px}.preview-group h4{margin:8px 0;font-size:.92rem}.preview-item{padding:9px 0;border-top:1px solid var(--line);font-size:.87rem;overflow-wrap:anywhere}.preview-item strong,.preview-item small{display:block}.preview-item ul{margin:3px 0 0;padding-left:20px}#preview-status{font-size:.9rem}

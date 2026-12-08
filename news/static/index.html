@@ -66,6 +66,15 @@
       </div>
       <label>Исключить слова и фразы <span class="optional">необязательно</span><input name="excludes" placeholder="Реклама, гороскоп"></label>
       <label class="check"><input type="checkbox" name="enabled" checked> Фильтр включён</label>
+      <section class="rule-preview" aria-labelledby="preview-title">
+        <h3 id="preview-title">Предпросмотр фильтра</h3>
+        <div class="row preview-controls">
+          <label>Источник для проверки<select id="preview-source" name="source_id"><option value="">Все подписки</option></select></label>
+          <button type="button" id="preview-button" class="secondary">Проверить фильтр</button>
+        </div>
+        <p id="preview-status" role="status" hidden></p>
+        <div id="preview-results"></div>
+      </section>
       <p class="error" id="rule-error" role="alert" hidden></p>
       <div class="row end"><button type="button" class="secondary close">Отмена</button><button type="submit" class="primary">Сохранить</button></div>
     </form>

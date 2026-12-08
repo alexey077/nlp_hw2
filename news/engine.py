@@ -159,9 +159,37 @@ def passes_topic(score, threshold, excluded_score=None):
     return score >= threshold and (excluded_score is None or excluded_score - score <= EXCLUDE_MARGIN)
 
 
-def matching_feed(articles, rules, semantic, limit=100):
+def assess_rule(rule, fields, vectors, passage):
+    evidence = {"id": rule["id"], "title": rule["title"], "kind": rule["kind"]}
+    excluded = locate(rule["excludes"], fields)
+    if excluded:
+        return "excluded_words", {**evidence, "hits": excluded}
+    if rule["kind"] == "keyword":
+        hits = locate(rule["terms"], fields)
+        found = {hit["term"] for hit in hits}
+        evidence.update(hits=hits, mode=rule["mode"], hit_count=len(found), term_count=len(rule["terms"]),
+                        engine="Токены и леммы русского языка")
+        if not found or (rule["mode"] == "all" and len(found) != len(rule["terms"])):
+            return "missing_words", {**evidence, "missing": [term for term in rule["terms"] if term not in found]}
+        return None, evidence
+    if not vectors:
+        return "model_unavailable", evidence
+    article_vector = vectors[passage]
+    score = float(vectors[f"query: {rule['topic']}"] @ article_vector)
+    evidence.update(score=score, threshold=rule["threshold"], topic=rule["topic"], engine=MODEL)
+    exclude_topic = rule.get("exclude_topic")
+    excluded_score = None
+    if exclude_topic:
+        excluded_score = float(vectors[f"query: {exclude_topic}"] @ article_vector)
+        evidence["exclusion"] = {"topic": exclude_topic, "score": excluded_score, "margin": EXCLUDE_MARGIN}
+    if passes_topic(score, rule["threshold"], excluded_score):
+        return None, evidence
+    return ("below_threshold" if score < rule["threshold"] else "excluded_topic"), evidence
+
+
+def assess_articles(articles, rules, semantic):
     if not rules or not articles:
-        return []
+        return
     topics = [rule for rule in rules if rule["kind"] == "semantic"]
     needs_tokens = any(rule["kind"] == "keyword" or rule["excludes"] for rule in rules)
     vectors = {}
@@ -169,41 +197,37 @@ def matching_feed(articles, rules, semantic, limit=100):
         queries = [f"query: {topic}" for rule in topics
                    for topic in (rule["topic"], rule.get("exclude_topic")) if topic]
         vectors.update(semantic.embed(queries))
-    output = []
     for start in range(0, len(articles), 24):
         batch = articles[start:start + 24]
         if vectors:
             vectors.update(semantic.embed([article_input(article) for article in batch]))
         for item in batch:
-            matched = []
             fields = {field: tokens(item[field]) for field in FIELDS} if needs_tokens else {}
-            for rule in rules:
-                if locate(rule["excludes"], fields):
-                    continue
-                info = {"id": rule["id"], "title": rule["title"], "kind": rule["kind"]}
-                if rule["kind"] == "keyword":
-                    hits = locate(rule["terms"], fields)
-                    hit_count = len({hit["term"] for hit in hits})
-                    if hits and (rule["mode"] == "any" or hit_count == len(rule["terms"])):
-                        matched.append({**info, "hits": hits, "mode": rule["mode"],
-                                        "hit_count": hit_count, "term_count": len(rule["terms"]),
-                                        "engine": "Токены и леммы русского языка"})
-                elif vectors:
-                    article_vector = vectors[article_input(item)]
-                    score = float(vectors[f"query: {rule['topic']}"] @ article_vector)
-                    exclude_topic = rule.get("exclude_topic")
-                    excluded_score = float(vectors[f"query: {exclude_topic}"] @ article_vector) if exclude_topic else None
-                    if passes_topic(score, rule["threshold"], excluded_score):
-                        evidence = {**info, "score": score, "threshold": rule["threshold"],
-                                    "topic": rule["topic"], "engine": MODEL}
-                        if exclude_topic:
-                            evidence["exclusion"] = {"topic": exclude_topic, "score": excluded_score, "margin": EXCLUDE_MARGIN}
-                        matched.append(evidence)
-            if matched:
-                output.append({**item, "matches": matched})
-                if len(output) == limit:
-                    return output
+            passage = article_input(item) if vectors else None
+            yield item, [assess_rule(rule, fields, vectors, passage) for rule in rules]
+
+
+def matching_feed(articles, rules, semantic, limit=100):
+    output = []
+    for item, verdicts in assess_articles(articles, rules, semantic):
+        matches = [evidence for reason, evidence in verdicts if reason is None]
+        if matches:
+            output.append({**item, "matches": matches})
+            if len(output) == limit:
+                return output
     return output
+
+
+def preview_rule(articles, rule, semantic):
+    accepted, rejected = [], []
+    total = 0
+    for item, [(reason, evidence)] in assess_articles(articles, [rule], semantic):
+        target = accepted if reason is None else rejected
+        total += reason is None
+        if len(target) < 3:
+            target.append({"title": item["title"], "source": item["source"],
+                           "reason": reason, "evidence": evidence})
+    return {"checked": len(articles), "matched": total, "accepted": accepted, "rejected": rejected}
 
 
 if __name__ == "__main__":
