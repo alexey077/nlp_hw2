@@ -20,6 +20,8 @@ REVISION = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 MODEL_URL = f"https://huggingface.co/Xenova/{MODEL}/resolve/{REVISION}"
 TOKEN_RE = re.compile(r"[^\W_]+")
 FIELDS = ("title", "body")
+EXCLUDE_MARGIN = 0.015
+MAX_LENGTH = 256
 MORPH = pymorphy3.MorphAnalyzer()
 
 
@@ -98,8 +100,7 @@ class Semantics:
 
                 prepare_model(self.directory)
                 tokenizer = Tokenizer.from_file(str(self.directory / "tokenizer.json"))
-                tokenizer.enable_truncation(max_length=256)
-                tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
+                tokenizer.enable_truncation(max_length=MAX_LENGTH)
                 options = ort.SessionOptions()
                 options.intra_op_num_threads = min(os.cpu_count() or 1, 4)
                 options.inter_op_num_threads = 1
@@ -117,7 +118,7 @@ class Semantics:
 
     def embed(self, texts):
         result = {}
-        keys = {value: hashlib.sha256(f"{REVISION}:256:{value}".encode()).hexdigest()
+        keys = {value: hashlib.sha256(f"{REVISION}:{MAX_LENGTH}:single:{value}".encode()).hexdigest()
                 for value in dict.fromkeys(texts)}
         by_key = {key: value for value, key in keys.items()}
         hashes = list(by_key)
@@ -133,22 +134,29 @@ class Semantics:
             inputs = {item.name for item in self.session.get_inputs()}
             for start in range(0, len(missing), 12):
                 batch = missing[start:start + 12]
-                encoded = self.tokenizer.encode_batch(batch)
-                mask = np.array([item.attention_mask for item in encoded], dtype=np.int64)
-                features = {"input_ids": np.array([item.ids for item in encoded], dtype=np.int64),
-                            "attention_mask": mask, "token_type_ids": np.zeros_like(mask)}
-                hidden = self.session.run(["last_hidden_state"], {k: features[k] for k in inputs})[0]
-                vector = (hidden * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1, keepdims=True)
-                vector /= np.maximum(np.linalg.norm(vector, axis=1, keepdims=True), 1e-12)
-                rows = [(keys[text], value.astype("<f4").tobytes()) for text, value in zip(batch, vector)]
+                rows = []
+                for text in batch:
+                    # Dynamic quantization can change a score when other texts share the batch.
+                    encoded = self.tokenizer.encode(text)
+                    mask = np.array([encoded.attention_mask], dtype=np.int64)
+                    features = {"input_ids": np.array([encoded.ids], dtype=np.int64),
+                                "attention_mask": mask, "token_type_ids": np.zeros_like(mask)}
+                    hidden = self.session.run(["last_hidden_state"], {k: features[k] for k in inputs})[0][0]
+                    vector = hidden[mask[0].astype(bool)].mean(axis=0)
+                    vector /= max(float(np.linalg.norm(vector)), 1e-12)
+                    result[text] = vector
+                    rows.append((keys[text], vector.astype("<f4").tobytes()))
                 with self.db.connect() as conn:
                     conn.executemany("INSERT OR IGNORE INTO vectors(key,value) VALUES(?,?)", rows)
-                result.update(zip(batch, vector))
         return result
 
 
 def article_input(article):
     return f"passage: {article['title']}\n{article['body'][:2500]}"
+
+
+def passes_topic(score, threshold, excluded_score=None):
+    return score >= threshold and (excluded_score is None or excluded_score - score <= EXCLUDE_MARGIN)
 
 
 def matching_feed(articles, rules, semantic, limit=100):
@@ -158,7 +166,8 @@ def matching_feed(articles, rules, semantic, limit=100):
     needs_tokens = any(rule["kind"] == "keyword" or rule["excludes"] for rule in rules)
     vectors = {}
     if topics and semantic.status == "ready":
-        queries = [f"query: {rule['topic']}" for rule in topics]
+        queries = [f"query: {topic}" for rule in topics
+                   for topic in (rule["topic"], rule.get("exclude_topic")) if topic]
         vectors.update(semantic.embed(queries))
     output = []
     for start in range(0, len(articles), 24):
@@ -180,10 +189,16 @@ def matching_feed(articles, rules, semantic, limit=100):
                                         "hit_count": hit_count, "term_count": len(rule["terms"]),
                                         "engine": "Токены и леммы русского языка"})
                 elif vectors:
-                    score = float(vectors[f"query: {rule['topic']}"] @ vectors[article_input(item)])
-                    if score >= rule["threshold"]:
-                        matched.append({**info, "score": score, "threshold": rule["threshold"],
-                                        "topic": rule["topic"], "engine": MODEL})
+                    article_vector = vectors[article_input(item)]
+                    score = float(vectors[f"query: {rule['topic']}"] @ article_vector)
+                    exclude_topic = rule.get("exclude_topic")
+                    excluded_score = float(vectors[f"query: {exclude_topic}"] @ article_vector) if exclude_topic else None
+                    if passes_topic(score, rule["threshold"], excluded_score):
+                        evidence = {**info, "score": score, "threshold": rule["threshold"],
+                                    "topic": rule["topic"], "engine": MODEL}
+                        if exclude_topic:
+                            evidence["exclusion"] = {"topic": exclude_topic, "score": excluded_score, "margin": EXCLUDE_MARGIN}
+                        matched.append(evidence)
             if matched:
                 output.append({**item, "matches": matched})
                 if len(output) == limit:

@@ -59,10 +59,12 @@
       </div>
       <div id="semantic-fields" class="fields" hidden>
         <label>Описание темы<textarea name="topic" rows="3" maxlength="400" placeholder="Например, искусственный интеллект для диагностики болезней"></textarea></label>
+        <small>Уточните, что вас интересует. Например, «новые маршруты городских автобусов и трамваев».</small>
+        <label>Похожая тема, которую нужно исключить <span class="optional">необязательно</span><input name="exclude_topic" maxlength="400" placeholder="Например, междугородние рейсы"></label>
         <label>Порог сходства <output id="threshold-value">0.82</output><input name="threshold" type="range" min="0.50" max="0.99" value="0.82" step="0.01"></label>
         <small>Чем выше порог, тем ближе новость должна быть к теме.</small>
       </div>
-      <label>Исключения <span class="optional">необязательно</span><input name="excludes" placeholder="Реклама, гороскоп"></label>
+      <label>Исключить слова и фразы <span class="optional">необязательно</span><input name="excludes" placeholder="Реклама, гороскоп"></label>
       <label class="check"><input type="checkbox" name="enabled" checked> Фильтр включён</label>
       <p class="error" id="rule-error" role="alert" hidden></p>
       <div class="row end"><button type="button" class="secondary close">Отмена</button><button type="submit" class="primary">Сохранить</button></div>

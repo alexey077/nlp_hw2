@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS sources (
     id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('external', 'demo', 'personal')),
     owner INTEGER REFERENCES users(id), etag TEXT, modified TEXT,
-    checked TEXT, error TEXT
+    checked TEXT, error TEXT, entries INTEGER
 );
 CREATE TABLE IF NOT EXISTS subscriptions (
     user_id INTEGER NOT NULL REFERENCES users(id), source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS posts (
 CREATE TABLE IF NOT EXISTS rules (
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
     title TEXT NOT NULL, kind TEXT NOT NULL, terms TEXT NOT NULL, excludes TEXT NOT NULL,
-    mode TEXT NOT NULL, topic TEXT NOT NULL, threshold REAL NOT NULL, enabled INTEGER NOT NULL
+    mode TEXT NOT NULL, topic TEXT NOT NULL, threshold REAL NOT NULL, enabled INTEGER NOT NULL,
+    exclude_topic TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS user_rules ON rules(user_id, id);
 CREATE TABLE IF NOT EXISTS vectors (key TEXT PRIMARY KEY, value BLOB NOT NULL);
@@ -55,6 +56,11 @@ class Database:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            if "entries" not in {row[1] for row in conn.execute("PRAGMA table_info(sources)")}:
+                conn.execute("ALTER TABLE sources ADD COLUMN entries INTEGER")
+            if "exclude_topic" not in {row[1] for row in conn.execute("PRAGMA table_info(rules)")}:
+                conn.execute("ALTER TABLE rules ADD COLUMN exclude_topic TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connect(self):

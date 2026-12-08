@@ -1,9 +1,10 @@
 """Небольшая проверка семантики на русских перефразировках и похожих отвлекающих текстах."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from news.db import Database
-from news.engine import Semantics
+from news.engine import Semantics, article_input, passes_topic
 
 
 CASES = [
@@ -62,6 +63,31 @@ def main():
         for expected, score, text in scores:
             if expected != (score >= .82):
                 print(f'{score:.3f} {"пропуск" if expected else "лишнее"}: {text}')
+        check_public_news(engine)
+
+
+def check_public_news(engine):
+    groups = json.loads(Path(__file__).with_name('semantic_news.json').read_text(encoding='utf-8'))
+    variants = {'Короткая тема': [], 'Описание темы': [], 'Описание и исключение': []}
+    for group in groups:
+        short, topic, excluded = [f'query: {group[key]}' for key in ('title', 'topic', 'exclude_topic')]
+        items = group['items']
+        documents = [article_input(item) for item in items]
+        vectors = engine.embed([short, topic, excluded, *documents])
+        for item, document in zip(items, documents):
+            vector = vectors[document]
+            score = float(vectors[topic] @ vector)
+            excluded_score = float(vectors[excluded] @ vector)
+            decisions = [passes_topic(float(vectors[short] @ vector), .82), passes_topic(score, .82),
+                         passes_topic(score, .82, excluded_score)]
+            for rows, predicted in zip(variants.values(), decisions):
+                rows.append((item['relevant'], predicted))
+    print('\n12 пересказов публикаций транспортного портала Москвы, Amtrak и NASA, порог 0.82')
+    for variant, rows in variants.items():
+        tp = sum(gold and predicted for gold, predicted in rows)
+        fp = sum(not gold and predicted for gold, predicted in rows)
+        fn = sum(gold and not predicted for gold, predicted in rows)
+        print(f'{variant}: TP={tp} FP={fp} FN={fn} F1={2*tp/(2*tp+fp+fn):.3f}')
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@ import aiohttp
 import feedparser
 from aiohttp.abc import AbstractResolver
 from defusedxml.ElementTree import fromstring
+from defusedxml.common import DefusedXmlException
 
 from .db import now
 
@@ -203,8 +204,10 @@ class Aggregator:
                 return
             try:
                 if source["kind"] == "external":
-                    headers = {key: source[col] for key, col in
-                               [("If-None-Match", "etag"), ("If-Modified-Since", "modified")] if source[col]}
+                    headers = {}
+                    if source["entries"] is not None:
+                        headers = {key: source[col] for key, col in
+                                   [("If-None-Match", "etag"), ("If-Modified-Since", "modified")] if source[col]}
                     raw, url, response_headers = await asyncio.wait_for(download(self.session, source["url"], headers), 14)
                 else:
                     raw, url, response_headers = self.rss(source), "", {}
@@ -215,13 +218,16 @@ class Aggregator:
                             VALUES (?,?,?,?,?,?) ON CONFLICT(source_id,guid) DO UPDATE SET
                             title=excluded.title, body=excluded.body, link=excluded.link""",
                                          [(source_id, *item) for item in reversed(items)])
-                        conn.execute("UPDATE sources SET title=?, etag=?, modified=? WHERE id=?",
+                        conn.execute("UPDATE sources SET title=?, etag=?, modified=?, entries=?, checked=?, error=NULL WHERE id=?",
                                      (title or source["title"], response_headers.get("ETag"),
-                                      response_headers.get("Last-Modified"), source_id))
-                self.db.execute("UPDATE sources SET checked=?, error=NULL WHERE id=?", (now(), source_id))
+                                      response_headers.get("Last-Modified"), len({item[0] for item in items}), now(), source_id))
+                else:
+                    self.db.execute("UPDATE sources SET checked=?, error=NULL WHERE id=?", (now(), source_id))
             except Exception as exc:
                 if isinstance(exc, (TimeoutError, aiohttp.ClientError, OSError)):
                     error = "Источник недоступен или слишком долго отвечает."
+                elif isinstance(exc, (XML.ParseError, DefusedXmlException)):
+                    error = "Не удалось прочитать RSS или Atom. Проверьте ссылку на ленту."
                 elif isinstance(exc, ValueError):
                     error = str(exc)
                 else:

@@ -1,0 +1,28 @@
+[
+  {
+    "title": "Городской транспорт",
+    "topic": "Запуск новых маршрутов городских автобусов, электробусов и трамваев для поездок внутри города",
+    "exclude_topic": "Междугородние пассажирские перевозки и парковка личных автомобилей",
+    "items": [
+      {"relevant": true, "title": "В центре и на юго-востоке Москвы заработал новый маршрут", "body": "На линии работает городской общественный транспорт с электродвигателем.", "source": "https://transport.mos.ru/mostrans/all_news/123091"},
+      {"relevant": true, "title": "В Богородском впервые запустили электробусы", "body": "На маршрут в столичном районе вышел транспорт на электрической тяге.", "source": "https://transport.mos.ru/mostrans/all_news/124263"},
+      {"relevant": true, "title": "От метро Южная можно доехать до платформы Чертаново", "body": "Электробус с988 обслуживает новый городской маршрут в будние дни.", "source": "https://transport.mos.ru/mostrans/all_news/125235"},
+      {"relevant": false, "title": "Местным жителям выделили дополнительные парковочные места", "body": "Более 170 мест в Москве предназначены для автомобилистов с резидентными разрешениями.", "source": "https://transport.mos.ru/mostrans/all_news/123180"},
+      {"relevant": false, "title": "Москва расширила зону резидентных разрешений", "body": "Жители получают приоритет при парковке личного транспорта возле дома.", "source": "https://transport.mos.ru/mostrans/all_news/125511"},
+      {"relevant": false, "title": "Amtrak открыла дополнительное сообщение между Сент-Полом и Чикаго", "body": "Ежедневный междугородний поезд Borealis проходит через Милуоки.", "source": "https://media.amtrak.com/2024/05/introducing-amtrak-borealis-trains-with-expanded-service-between-st-paul-and-chicago-via-milwaukee/"}
+    ]
+  },
+  {
+    "title": "Исследование Луны",
+    "topic": "Высадка и исследование Луны, беспилотные лунные миссии и сбор образцов на поверхности спутника Земли",
+    "exclude_topic": "Наблюдения за Луной с Земли, марсоходы, искусственные спутники связи на орбите Земли",
+    "items": [
+      {"relevant": true, "title": "Аппарат Blue Ghost сел в Море Кризисов", "body": "Беспилотный модуль Firefly доставил научные приборы на видимую сторону спутника Земли.", "source": "https://www.nasa.gov/news-release/touchdown-carrying-nasa-science-fireflys-blue-ghost-lands-on-moon/"},
+      {"relevant": true, "title": "Китайская станция Чанъэ-6 завершила миссию по доставке грунта", "body": "Аппарат собрал образцы на обратной стороне естественного спутника Земли и вернул их на Землю.", "source": "https://science.nasa.gov/moon/missions/"},
+      {"relevant": true, "title": "Модуль IM-2 сел в кратере около южного полюса Луны", "body": "Intuitive Machines отправила к спутнику Земли автоматический посадочный аппарат.", "source": "https://science.nasa.gov/moon/missions/"},
+      {"relevant": false, "title": "В апреле Луна пройдёт рядом с Марсом на небе", "body": "NASA рассказала, когда с Земли будет заметно сближение Луны и Марса.", "source": "https://science.nasa.gov/solar-system/skywatching/whats-up-april-2025-skywatching-tips-from-nasa/"},
+      {"relevant": false, "title": "Perseverance собрал образец породы Silver Mountain", "body": "Марсоход взял пробу древней породы на краю кратера Езеро.", "source": "https://science.nasa.gov/blog/persevering-through-science/"},
+      {"relevant": false, "title": "NASA вывела на орбиту спутник связи TDRS-M", "body": "Система будет передавать данные между наземными станциями и космическими аппаратами.", "source": "https://www.nasa.gov/news-release/nasa-successfully-launches-latest-communications-satellite/"}
+    ]
+  }
+]

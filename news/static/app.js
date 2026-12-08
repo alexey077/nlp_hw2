@@ -100,7 +100,7 @@ function session(profile) {
   }
 }
 
-async function showView(name) {
+async function showView(name, focusSource = null) {
   if (!user || !pages[name]) return;
   const ticket = ++epoch;
   view = name;
@@ -124,7 +124,7 @@ async function showView(name) {
   try {
     if (name === 'feed') await renderFeed(ticket);
     if (name === 'rules') await renderRules(ticket);
-    if (name === 'sources') await renderSources(ticket);
+    if (name === 'sources') await renderSources(ticket, focusSource);
     if (name === 'test') await renderTest(ticket);
   } catch (error) {
     if (ticket === epoch) content.innerHTML = `<div class="panel error" role="alert">${escape(error.message)}</div>`;
@@ -133,7 +133,9 @@ async function showView(name) {
 
 function explain(match) {
   if (match.kind === 'semantic') {
-    return `<li><strong>${escape(match.title)}</strong> · по смыслу<br>Тема: ${escape(match.topic)}<br>Косинусное сходство ${match.score.toFixed(3)}, порог ${match.threshold.toFixed(3)}. Модель ${escape(match.engine)}.</li>`;
+    const exclusion = match.exclusion;
+    const note = exclusion ? `<br>Сходство с исключаемой темой «${escape(exclusion.topic)}» ${exclusion.score.toFixed(3)}. Допуск между оценками ${exclusion.margin.toFixed(3)}.` : '';
+    return `<li><strong>${escape(match.title)}</strong> · по смыслу<br>Тема: ${escape(match.topic)}<br>Косинусное сходство ${match.score.toFixed(3)}, порог ${match.threshold.toFixed(3)}. Модель ${escape(match.engine)}.${note}</li>`;
   }
   const hits = match.hits.map(hit => `«${escape(hit.text)}» (${hit.field === 'title' ? 'заголовок' : 'описание'})`).join(', ');
   return `<li><strong>${escape(match.title)}</strong> · по словам<br>${hits}<br>${match.mode === 'all' ? 'Все слова' : 'Любое слово'} · совпало ${match.hit_count} из ${match.term_count}. ${escape(match.engine)}.</li>`;
@@ -150,6 +152,24 @@ function articleCard(item) {
   </article>`;
 }
 
+function feedEmpty(feed, sources) {
+  if (!feed.active_rules) {
+    return `<div class="empty panel"><h2>Добавьте первый фильтр</h2><p>Подключите свой RSS или проверьте фильтр на учебной ленте.</p><div class="row"><button class="primary" data-view="sources">Добавить источник</button><button class="secondary" data-action="example-keyword">Пример по словам</button><button class="secondary" data-action="example-semantic">Пример по смыслу</button></div></div>`;
+  }
+  if (!feed.scanned) {
+    const hasError = sources.some(source => source.error);
+    const message = hasError ? 'Проверьте адрес RSS и повторите загрузку в разделе «Источники».' : 'Добавьте RSS с публикациями или напишите статью в тестовый канал.';
+    return `<div class="empty panel"><h2>В подписках пока нет новостей</h2><p>${message}</p><div class="row"><button class="secondary" data-view="sources">Открыть источники</button><button class="secondary" data-view="test">Тестовый канал</button></div></div>`;
+  }
+  if (feed.active_topics === feed.active_rules && feed.semantic === 'loading') {
+    return '<div class="empty panel" role="status"><h2>Семантическая модель загружается</h2><p>Лента обновится автоматически, когда модель будет готова.</p></div>';
+  }
+  if (feed.active_topics === feed.active_rules && feed.semantic === 'unavailable') {
+    return '<div class="empty panel"><h2>Семантическая модель недоступна</h2><p>Можно создать фильтр по словам и продолжить читать новости.</p><button class="secondary" data-action="new-rule">Добавить фильтр</button></div>';
+  }
+  return `<div class="empty panel"><h2>Фильтры пока не нашли совпадений</h2><p>Приложение проверило ${feed.scanned} статей. Посмотрите заголовки в источниках и уточните слова или тему фильтра.</p><div class="row"><button class="secondary" data-view="sources">Посмотреть заголовки</button><button class="secondary" data-view="rules">Открыть фильтры</button></div></div>`;
+}
+
 async function renderFeed(ticket, polling = false) {
   if (polling && feedBusy) return;
   feedBusy = true;
@@ -162,9 +182,7 @@ async function renderFeed(ticket, polling = false) {
     const opened = new Set([...content.querySelectorAll('details[open]')].map(node => node.dataset.article));
     const status = {ready: 'Готова', loading: 'Загружается', unavailable: 'Недоступна'}[feed.semantic];
     const items = feed.articles.map(articleCard).join('');
-    const empty = feed.active_rules ? `<div class="empty panel"><h2>Пока нет совпадений</h2><p>Проверьте подписки или измените фильтр. Свою статью можно опубликовать через тестовый канал.</p><button class="secondary" data-view="test">Тестовый канал</button></div>`
-      : `<div class="empty panel"><h2>Добавьте первый фильтр</h2><p>Для быстрой проверки уже подключены учебная лента и ваш тестовый канал. Попробуйте готовый фильтр или создайте свой.</p><div class="row"><button class="secondary" data-action="example-keyword">Пример по словам</button><button class="secondary" data-action="example-semantic">Пример по смыслу</button></div></div>`;
-    content.innerHTML = `<div class="layout"><div class="stack">${items || empty}</div>
+    content.innerHTML = `<div class="layout"><div class="stack">${items || feedEmpty(feed, sources)}</div>
       <aside class="panel summary"><span class="live">Автообновление</span><h2>Настройки ленты</h2>
         <dl><div><dt>Источники</dt><dd>${sources.length}</dd></div><div><dt>Фильтры</dt><dd>${feed.active_rules}</dd></div><div><dt>В ленте</dt><dd>${feed.articles.length}</dd></div></dl>
         <small>Семантическая модель: ${status}</small>
@@ -181,22 +199,46 @@ async function renderRules(ticket) {
   const cards = list.map(rule => `<article class="panel card">
     <div class="row"><span class="badge ${rule.kind}">${rule.kind === 'keyword' ? 'По словам' : 'По смыслу'}</span>${rule.enabled ? '' : '<span class="badge off">Отключён</span>'}</div>
     <h2>${escape(rule.title)}</h2><p>${escape(rule.kind === 'keyword' ? rule.terms.join(', ') : rule.topic)}</p>
-    <small>${rule.kind === 'keyword' ? (rule.mode === 'all' ? 'Совпадают все' : 'Совпадает любое') : `Порог ${rule.threshold.toFixed(2)}`}${rule.excludes.length ? ` · исключения: ${escape(rule.excludes.join(', '))}` : ''}</small>
+    <small>${rule.kind === 'keyword' ? (rule.mode === 'all' ? 'Совпадают все' : 'Совпадает любое') : `Порог ${rule.threshold.toFixed(2)}`}${rule.exclude_topic ? ` · похожая тема для исключения: ${escape(rule.exclude_topic)}` : ''}${rule.excludes.length ? ` · исключить слова: ${escape(rule.excludes.join(', '))}` : ''}</small>
     <div class="row"><button class="secondary" data-action="edit-rule" data-id="${rule.id}">Изменить</button><button class="secondary" data-action="toggle-rule" data-id="${rule.id}">${rule.enabled ? 'Отключить' : 'Включить'}</button><button class="danger" data-action="delete-rule" data-id="${rule.id}">Удалить</button></div>
   </article>`).join('');
   content.innerHTML = `<div class="stack">${cards || '<div class="panel empty"><h2>Пока нет фильтров</h2><p>Попробуйте готовый пример.</p><div class="row"><button class="secondary" data-action="example-keyword">По словам</button><button class="secondary" data-action="example-semantic">По смыслу</button></div></div>'}</div>`;
 }
 
-async function renderSources(ticket) {
-  const sources = await api('sources');
-  if (ticket !== epoch) return;
-  content.innerHTML = `<div class="layout"><div class="stack">${sources.map(source => `<article class="panel card">
-    <div class="row between"><span class="badge${source.error ? ' error' : ''}">${source.error ? 'Ошибка загрузки' : source.kind === 'external' ? 'Подписка' : source.kind === 'personal' ? 'Ваш RSS' : 'Учебный канал'}</span><small>${source.articles} в архиве</small></div>
+function sourceStatus(source) {
+  if (source.error) return ['Ошибка загрузки', 'error'];
+  if (source.entries === 0) return ['Канал пуст', 'off'];
+  if (source.entries > 0) return ['Загружен', ''];
+  if (source.kind === 'personal' && !source.articles) return ['Пока нет публикаций', 'off'];
+  return [source.checked ? 'Проверен' : 'Ожидает проверки', 'off'];
+}
+
+function sourceCard(source, active) {
+  const [status, style] = sourceStatus(source);
+  const count = source.error || source.entries === null ? `В архиве: ${source.articles}` : `Записей в RSS: ${source.entries}`;
+  const titles = source.preview.map(item => `<li>${item.link ? `<a class="link" href="${escape(item.link)}" target="_blank" rel="noopener noreferrer">${escape(item.title)}</a>` : escape(item.title)}</li>`).join('');
+  return `<article class="panel card source-card" id="source-${source.id}" tabindex="-1">
+    <div class="row between"><span class="badge ${style}">${status}</span><small>${count}</small></div>
     <h2>${escape(source.title)}</h2>${source.url ? `<p class="source-url">${escape(source.url)}</p>` : ''}
     ${source.error ? `<p class="error">${escape(source.error)}</p>` : ''}
-    <div class="row between source-detail"><small>${source.checked ? `Проверено ${escape(when(source.checked))}` : 'Ожидает проверки'}</small><button class="danger" data-action="remove-source" data-id="${source.id}">Отписаться</button></div>
-  </article>`).join('') || '<div class="panel empty"><h2>Нет подписок</h2><p>Добавьте RSS-канал по ссылке.</p></div>'}</div>
-  <div class="panel section-panel"><h2>Добавить подписку</h2><form id="source-form"><label>Ссылка на RSS<input name="url" type="url" placeholder="https://example.org/rss.xml" maxlength="2048" required></label><p class="error" role="alert" hidden></p><button class="primary">Подписаться</button></form></div></div>`;
+    ${titles ? `<details class="explain" ${active ? 'open' : ''}><summary>${source.error || source.entries === 0 ? 'Последние сохранённые заголовки' : 'Последние заголовки'}</summary><ul class="source-titles">${titles}</ul><button class="secondary" data-action="new-rule">Добавить фильтр</button></details>` : ''}
+    <div class="row between source-detail"><small>${source.checked ? `Проверено ${escape(when(source.checked))}` : ''}</small><div class="row">${source.kind === 'external' ? `<button class="secondary" data-action="refresh-source" data-id="${source.id}">Проверить</button>` : ''}<button class="danger" data-action="remove-source" data-id="${source.id}">Отписаться</button></div></div>
+  </article>`;
+}
+
+async function renderSources(ticket, focusSource) {
+  const sources = await api('sources?preview=true');
+  if (ticket !== epoch) return;
+  const list = sources.map(source => sourceCard(source, source.id === focusSource)).join('');
+  content.innerHTML = `<div class="layout"><div class="stack">${list || '<div class="panel empty"><h2>Нет подписок</h2><p>Добавьте RSS-канал по ссылке.</p></div>'}</div>
+  <div class="panel section-panel source-form-panel"><h2>Добавить подписку</h2><form id="source-form"><label>Ссылка на RSS или Atom<input name="url" type="url" placeholder="https://example.org/rss.xml" maxlength="2048" required></label><p class="error" role="alert" hidden></p><button class="primary">Подписаться</button></form><button class="secondary" data-view="feed">Перейти в ленту</button></div></div>`;
+  if (focusSource) $(`source-${focusSource}`)?.focus();
+}
+
+function notifySource(source) {
+  if (source.error) return notify(source.error, true);
+  if (source.entries === 0) return notify('Канал подключён. В RSS пока нет записей.');
+  notify(`Канал проверен. Записей в RSS: ${source.entries ?? source.articles}.`);
 }
 
 async function renderTest(ticket) {
@@ -262,6 +304,7 @@ ruleForm.addEventListener('submit', event => {
     const fields = ruleForm.elements;
     const payload = {title: fields.title.value, kind: fields.kind.value, terms: splitTerms(fields.terms.value),
       excludes: splitTerms(fields.excludes.value), mode: fields.mode.value, topic: fields.topic.value,
+      exclude_topic: fields.exclude_topic.value,
       threshold: Number(fields.threshold.value), enabled: fields.enabled.checked};
     try {
       await api(editing ? `rules/${editing}` : 'rules', editing ? 'PUT' : 'POST', payload);
@@ -278,15 +321,21 @@ content.addEventListener('submit', event => {
   const form = event.target;
   if (!['source-form', 'post-form'].includes(form.id)) return;
   event.preventDefault();
-  busy(form.querySelector('button.primary'), async () => {
+  const button = form.querySelector('button.primary');
+  busy(button, async () => {
     const post = form.id === 'post-form';
+    const ticket = epoch;
     const errorBox = form.querySelector('.error');
     formError(errorBox);
+    if (!post) button.textContent = 'Проверяем канал…';
     try {
       const result = await api(post ? 'test-channel/posts' : 'sources', 'POST', Object.fromEntries(new FormData(form)));
-      notify(post ? 'Статья опубликована в RSS.' : result.error ? result.error : 'Подписка добавлена.', !!result.error);
-      await showView(post ? 'test' : 'sources');
+      if (ticket !== epoch) return;
+      if (post) notify('Статья опубликована в RSS.');
+      else notifySource(result);
+      await showView(post ? 'test' : 'sources', post ? null : result.id);
     } catch (error) { formError(errorBox, error); }
+    finally { if (!post) button.textContent = 'Подписаться'; }
   });
 });
 
@@ -314,6 +363,13 @@ document.addEventListener('click', event => {
       await api(`rules/${id}`, 'DELETE');
     }
     if (action === 'remove-source') await api(`sources/${id}`, 'DELETE');
+    if (action === 'refresh-source') {
+      const ticket = epoch;
+      const source = await api(`sources/${id}/refresh`, 'POST');
+      if (ticket !== epoch) return;
+      notifySource(source);
+      return showView('sources', source.id);
+    }
     if (action === 'refresh') { await api('refresh', 'POST'); notify('Источники проверены.'); }
     if (action === 'subscribe-personal') await api('sources', 'POST', {url: $('rss-url').value});
     if (action === 'copy-rss') {

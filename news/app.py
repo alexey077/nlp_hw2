@@ -51,6 +51,7 @@ class RuleInput(Input):
     excludes: list[str] = Field(default_factory=list, max_length=24)
     mode: str = Field(default="any", pattern="^(any|all)$")
     topic: str = Field(default="", max_length=400)
+    exclude_topic: str = Field(default="", max_length=400)
     threshold: float = Field(default=0.82, ge=0.50, le=0.99)
     enabled: bool = True
 
@@ -83,8 +84,11 @@ def rule_values(data):
         raise HTTPException(422, "Добавьте хотя бы одно ключевое слово.")
     if data.kind == "semantic" and len(data.topic) < 3:
         raise HTTPException(422, "Опишите тему словами или одной фразой.")
+    exclude_topic = data.exclude_topic if data.kind == "semantic" else ""
+    if exclude_topic and exclude_topic.casefold() == data.topic.casefold():
+        raise HTTPException(422, "Укажите другую тему для исключения.")
     return (data.title, data.kind, json.dumps(terms), json.dumps(excludes),
-            data.mode, data.topic, data.threshold, int(data.enabled))
+            data.mode, data.topic, data.threshold, int(data.enabled), exclude_topic)
 
 
 def create_app(data_dir=None, interval=None):
@@ -185,13 +189,22 @@ def create_app(data_dir=None, interval=None):
             db.execute("DELETE FROM sessions WHERE token=?", (secret_hash(token),))
         response.delete_cookie(COOKIE)
 
-    @app.get("/api/sources")
-    def sources(user=Depends(get_user)):
-        return db.all("""SELECT s.id,s.kind,s.title,s.checked,s.error,
+    def subscribed_sources(user_id, source_id=None):
+        return db.all("""SELECT s.id,s.kind,s.title,s.checked,s.error,s.entries,
                          CASE WHEN s.kind='external' THEN s.url END AS url,
                          (SELECT count(*) FROM articles a WHERE a.source_id=s.id) AS articles
                          FROM sources s JOIN subscriptions u ON u.source_id=s.id
-                         WHERE u.user_id=? ORDER BY s.id""", (user["id"],))
+                         WHERE u.user_id=? AND (? IS NULL OR s.id=?) ORDER BY s.id""",
+                      (user_id, source_id, source_id))
+
+    @app.get("/api/sources")
+    def sources(preview: bool = False, user=Depends(get_user)):
+        rows = subscribed_sources(user["id"])
+        if preview:
+            for row in rows:
+                row["preview"] = db.all("""SELECT title,link FROM articles WHERE source_id=?
+                                          ORDER BY published DESC,id DESC LIMIT 3""", (row["id"],))
+        return rows
 
     @app.post("/api/sources", status_code=201)
     async def add_source(data: SourceInput, request: Request, user=Depends(get_user)):
@@ -213,7 +226,20 @@ def create_app(data_dir=None, interval=None):
                 source_id = conn.execute("SELECT id FROM sources WHERE url=?", (url,)).fetchone()[0]
                 conn.execute("INSERT OR IGNORE INTO subscriptions VALUES(?,?)", (user["id"], source_id))
         await aggregator.refresh(source_id)
-        return db.one("SELECT id,title,checked,error FROM sources WHERE id=?", (source_id,))
+        rows = subscribed_sources(user["id"], source_id)
+        if not rows:
+            raise HTTPException(404, "Подписка уже удалена.")
+        return rows[0]
+
+    @app.post("/api/sources/{source_id}/refresh")
+    async def refresh_source(source_id: int, user=Depends(get_user)):
+        if not subscribed_sources(user["id"], source_id):
+            raise HTTPException(404, "Источник не найден в ваших подписках.")
+        await aggregator.refresh(source_id)
+        rows = subscribed_sources(user["id"], source_id)
+        if not rows:
+            raise HTTPException(404, "Подписка уже удалена.")
+        return rows[0]
 
     @app.delete("/api/sources/{source_id}", status_code=204)
     def remove_source(source_id: int, user=Depends(get_user)):
@@ -234,13 +260,13 @@ def create_app(data_dir=None, interval=None):
     def create_rule(data: RuleInput, user=Depends(get_user)):
         values = rule_values(data)
         with db.connect() as conn:
-            rule_id = conn.execute("""INSERT INTO rules(user_id,title,kind,terms,excludes,mode,topic,threshold,enabled)
-                                      VALUES(?,?,?,?,?,?,?,?,?)""", (user["id"], *values)).lastrowid
+            rule_id = conn.execute("""INSERT INTO rules(user_id,title,kind,terms,excludes,mode,topic,threshold,enabled,exclude_topic)
+                                      VALUES(?,?,?,?,?,?,?,?,?,?)""", (user["id"], *values)).lastrowid
         return {"id": rule_id}
 
     @app.put("/api/rules/{rule_id}")
     def update_rule(rule_id: int, data: RuleInput, user=Depends(get_user)):
-        count = db.execute("""UPDATE rules SET title=?,kind=?,terms=?,excludes=?,mode=?,topic=?,threshold=?,enabled=?
+        count = db.execute("""UPDATE rules SET title=?,kind=?,terms=?,excludes=?,mode=?,topic=?,threshold=?,enabled=?,exclude_topic=?
                               WHERE id=? AND user_id=?""", (*rule_values(data), rule_id, user["id"]))
         if not count:
             raise HTTPException(404, "Фильтр не найден.")
@@ -257,8 +283,10 @@ def create_app(data_dir=None, interval=None):
                              JOIN subscriptions u ON u.source_id=s.id WHERE u.user_id=?
                              ORDER BY a.published DESC,a.id DESC LIMIT 600""", (user["id"],)) if active else []
         async with feed_slots:
+            status = semantic.status
             matched = await asyncio.to_thread(matching_feed, articles, active, semantic)
-        return {"articles": matched, "semantic": semantic.status, "active_rules": len(active)}
+        return {"articles": matched, "semantic": status, "active_rules": len(active),
+                "active_topics": sum(rule["kind"] == "semantic" for rule in active), "scanned": len(articles)}
 
     @app.get("/api/test-channel")
     def test_channel(request: Request, user=Depends(get_user)):

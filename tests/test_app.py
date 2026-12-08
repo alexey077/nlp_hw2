@@ -1,5 +1,7 @@
+import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -37,9 +39,19 @@ def feed(client):
 
 class Acceptance(unittest.TestCase):
     def test_profiles_publication_and_restart(self):
+        version = 1
+
         async def sample_download(session, url, headers):
             if url == 'https://example.org/city.atom':
-                return EXTERNAL, url, {'ETag': 'rev1'}
+                etag = f'rev{version}'
+                if headers.get('If-None-Match') == etag:
+                    return None, url, {'ETag': etag}
+                new_entry = (b'<entry><id>urn:demo:city-new</id><title>New bicycle lane</title>'
+                             b'<updated>2026-01-06T07:00:00Z</updated></entry>')
+                payload = EXTERNAL if version == 1 else EXTERNAL.replace(b'</feed>', new_entry + b'</feed>')
+                return payload, url, {'ETag': etag}
+            if url == 'https://example.org/empty':
+                return b'<rss version="2.0"><channel><title>Empty RSS</title></channel></rss>', url, {}
             raise ValueError('Канал недоступен.')
 
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'NEWS_SEMANTIC': '0'}), patch(
@@ -76,23 +88,37 @@ class Acceptance(unittest.TestCase):
                 source = first.post('/api/sources', json={'url': 'https://example.org/city.atom'})
                 self.assertEqual(source.status_code, 201)
                 self.assertIsNone(source.json()['error'])
+                source_id = source.json()['id']
+                self.assertEqual(source.json()['entries'], 1)
+                empty = first.post('/api/sources', json={'url': 'https://example.org/empty'}).json()
+                self.assertEqual((empty['entries'], empty['error']), (0, None))
                 broken = first.post('/api/sources', json={'url': 'https://example.org/broken'})
                 self.assertTrue(broken.json()['error'])
-                first.post('/api/refresh')
+                checked = first.post(f'/api/sources/{source_id}/refresh').json()
+                self.assertEqual((checked['entries'], checked['articles']), (1, 1))
+                preview = next(row for row in first.get('/api/sources?preview=true').json() if row['id'] == source_id)
+                self.assertEqual([item['title'] for item in preview['preview']], ['New bicycle route'])
                 first.post('/api/refresh')
                 self.assertEqual([item['title'] for item in feed(first)], ['New bicycle route'])
                 self.assertEqual(feed(first)[0]['link'], 'https://example.org/article')
                 self.assertEqual(first.get('/api/test-channel').json()['posts'], [])
                 self.assertEqual(first.post('/api/logout').status_code, 204)
 
+            version = 2
             with TestClient(create_app(root)) as restarted:
                 self.assertEqual(restarted.post('/api/login', json={'name': 'анна', 'password': 'p4ssword'}).status_code, 200)
                 self.assertEqual([item['title'] for item in feed(restarted)], ['Велосипеды в парке'])
                 self.assertEqual(len(restarted.get('/api/sources').json()), 2)
+                self.assertEqual(restarted.post(f'/api/sources/{source_id}/refresh').status_code, 404)
                 restarted.post('/api/logout')
                 self.assertEqual(restarted.post('/api/login', json={'name': 'Борис', 'password': 'p4ssword'}).status_code, 200)
-                self.assertEqual([item['title'] for item in feed(restarted)], ['New bicycle route'])
-                self.assertEqual(len(restarted.get('/api/sources').json()), 4)
+                deadline = time.monotonic() + 3
+                titles = [item['title'] for item in feed(restarted)]
+                while 'New bicycle lane' not in titles and time.monotonic() < deadline:
+                    time.sleep(.05)
+                    titles = [item['title'] for item in feed(restarted)]
+                self.assertEqual(titles, ['New bicycle lane', 'New bicycle route'])
+                self.assertEqual(len(restarted.get('/api/sources').json()), 5)
 
     def test_xml_and_syndicated_text(self):
         posts = [{'id': 1, 'source_id': 2, 'title': 'Чай & кофе', 'body': 'Показ <b>текста</b> и A & B',
@@ -115,3 +141,15 @@ class Acceptance(unittest.TestCase):
             self.assertEqual([item['title'] for item in matches], [articles[0]['title']])
             self.assertGreater(matches[0]['matches'][0]['score'], 0.82)
             self.assertEqual(matches[0]['matches'][0]['engine'], 'multilingual-e5-small')
+
+            groups = json.loads(Path(__file__).with_name('semantic_news.json').read_text(encoding='utf-8'))
+            lunar = groups[1]
+            topic = {'id': 2, 'title': lunar['title'], 'kind': 'semantic', 'topic': lunar['topic'],
+                     'threshold': 0.82, 'excludes': []}
+            baseline = matching_feed(lunar['items'], [topic], engine)
+            filtered = matching_feed(lunar['items'], [{**topic, 'exclude_topic': lunar['exclude_topic']}], engine)
+            self.assertLess(sum(not item['relevant'] for item in filtered),
+                            sum(not item['relevant'] for item in baseline))
+            self.assertEqual([item['title'] for item in filtered if item['relevant']],
+                             [item['title'] for item in lunar['items'] if item['relevant']])
+            self.assertEqual(filtered[0]['matches'][0]['exclusion']['topic'], lunar['exclude_topic'])
