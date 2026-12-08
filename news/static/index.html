@@ -43,6 +43,10 @@
     </section>
     <section id="workspace" hidden>
       <div class="heading"><div><div class="eyebrow" id="section-label">Ваша подборка</div><h1 id="page-title">Лента</h1><p id="page-description"></p></div><div id="page-actions"></div></div>
+      <div class="feed-controls" id="feed-controls" role="group" aria-label="Фильтрация новостей" hidden>
+        <label>Фильтр<select id="feed-rule"><option value="">Все фильтры</option></select></label>
+        <label>Источник<select id="feed-source"><option value="">Все источники</option></select></label>
+      </div>
       <div id="content"></div>
     </section>
   </main>
@@ -65,7 +69,6 @@
         <small>Чем выше порог, тем ближе новость должна быть к теме.</small>
       </div>
       <label>Исключить слова и фразы <span class="optional">необязательно</span><input name="excludes" placeholder="Реклама, гороскоп"></label>
-      <label class="check"><input type="checkbox" name="enabled" checked> Фильтр включён</label>
       <section class="rule-preview" aria-labelledby="preview-title">
         <h3 id="preview-title">Предпросмотр фильтра</h3>
         <div class="row preview-controls">

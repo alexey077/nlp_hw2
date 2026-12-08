@@ -340,7 +340,8 @@ def create_app(data_dir=None, interval=None):
     @app.get("/api/feed")
     async def user_feed(request: Request, response: Response,
                         source_id: int | None = Query(None, ge=1, le=2**63 - 1),
-                        article_id: int | None = Query(None, ge=1, le=2**63 - 1), user=Depends(get_user)):
+                        article_id: int | None = Query(None, ge=1, le=2**63 - 1),
+                        rule_id: int | None = Query(None, ge=1, le=2**63 - 1), user=Depends(get_user)):
         status = semantic.status
         with db.connect() as conn:
             conn.execute("BEGIN")
@@ -350,16 +351,20 @@ def create_app(data_dir=None, interval=None):
             if source_id is not None and not sources:
                 raise HTTPException(404, "Источник не найден в ваших подписках.")
             active = active_rules(conn, user["id"])
-            version = json.dumps([user["id"], article_id, status, sources, active])
+            applied = active if rule_id is None else [rule for rule in active if rule["id"] == rule_id]
+            if rule_id is not None and not applied:
+                raise HTTPException(404, "Фильтр недоступен в вашей ленте.")
+            version = json.dumps([user["id"], article_id, rule_id, status, sources, active])
             etag = f'"{secret_hash(version)}"'
             headers = {"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Cookie"}
             if request.headers.get("if-none-match") == etag:
                 return Response(status_code=304, headers=headers)
-            articles = subscribed_articles(conn, user["id"], source_id, article_id) if active else []
+            articles = subscribed_articles(conn, user["id"], source_id, article_id) if applied else []
         response.headers.update(headers)
-        matched = await filter_articles(articles, active, status)
-        return {"articles": matched, "semantic": status, "active_rules": len(active),
-                "active_topics": sum(rule["kind"] != "keyword" for rule in active), "scanned": len(articles)}
+        matched = await filter_articles(articles, applied, status)
+        return {"articles": matched, "semantic": status, "active_rules": len(applied),
+                "active_topics": sum(rule["kind"] != "keyword" for rule in applied), "scanned": len(articles),
+                "rules": [{"id": rule["id"], "title": rule["title"]} for rule in active]}
 
     @app.get("/api/test-channel")
     def test_channel(request: Request, user=Depends(get_user)):

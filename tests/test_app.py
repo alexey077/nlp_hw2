@@ -232,6 +232,43 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(other_profile.status_code, 200)
                 self.assertEqual(other_profile.json()['articles'], [])
 
+    def test_feed_filter_selection(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'NEWS_SEMANTIC': '0'}):
+            with TestClient(create_app(root)) as client:
+                register(client, 'Анна')
+                transport = rule(client, title='Транспорт', terms=['веломаршрут']).json()['id']
+                school = rule(client, title='Школа', terms=['школа']).json()['id']
+                post = client.post('/api/test-channel/posts', json={
+                    'title': 'Школа открыла веломаршрут', 'body': 'Маршрут проходит вдоль парка.',
+                }).json()
+                overview = client.get('/api/feed')
+                self.assertEqual(overview.json()['rules'], [
+                    {'id': transport, 'title': 'Транспорт'}, {'id': school, 'title': 'Школа'},
+                ])
+                self.assertGreater(len(overview.json()['articles']), 2)
+
+                selected = client.get('/api/feed', params={'rule_id': school},
+                                      headers={'If-None-Match': overview.headers['etag']})
+                self.assertEqual(selected.status_code, 200)
+                self.assertNotEqual(selected.headers['etag'], overview.headers['etag'])
+                self.assertEqual(selected.json()['active_rules'], 1)
+                self.assertEqual([item['title'] for item in selected.json()['articles']],
+                                 ['Школа открыла веломаршрут', 'Школы получили комплект для занятий робототехникой'])
+                self.assertEqual(client.get('/api/feed', params={'rule_id': school},
+                                            headers={'If-None-Match': selected.headers['etag']}).status_code, 304)
+                from_channel = feed(client, rule_id=school, source_id=post['source_id'])
+                self.assertEqual([item['id'] for item in from_channel], [post['article_id']])
+                self.assertEqual([match['id'] for match in from_channel[0]['matches']], [school])
+
+                payload = next(item for item in client.get('/api/rules').json() if item['id'] == school)
+                self.assertTrue(payload['enabled'])
+                self.assertEqual(client.put(f'/api/rules/{school}', json={**payload, 'enabled': False}).status_code, 200)
+                self.assertEqual(client.get('/api/feed', params={'rule_id': school}).status_code, 404)
+                self.assertEqual(client.get('/api/feed').json()['rules'], [{'id': transport, 'title': 'Транспорт'}])
+                client.post('/api/logout')
+                register(client, 'Борис')
+                self.assertEqual(client.get('/api/feed', params={'rule_id': transport}).status_code, 404)
+
     @unittest.skipUnless(Path('data/model/model_quantized.onnx').exists(), 'Сначала загрузите модель: python -m news.engine')
     def test_hybrid_preview_validation_and_publication(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
