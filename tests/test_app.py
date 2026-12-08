@@ -19,6 +19,8 @@ EXTERNAL = b'''<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
 <title>City Desk</title><entry><id>urn:demo:city</id><title>New bicycle route</title>
 <updated>2026-01-05T07:00:00Z</updated><link href="/article"/>
 <summary type="html">&lt;p&gt;A cycling route opens.&lt;/p&gt;</summary>
+</entry><entry><id>urn:demo:tram</id><title>New tram schedule</title>
+<updated>2026-01-05T08:00:00Z</updated>
 </entry></feed>'''
 
 
@@ -31,8 +33,8 @@ def rule(client, **fields):
                                           'terms': ['велосипед'], **fields})
 
 
-def feed(client):
-    response = client.get('/api/feed')
+def feed(client, **params):
+    response = client.get('/api/feed', params=params)
     assert response.status_code == 200, response.text
     return response.json()['articles']
 
@@ -72,6 +74,15 @@ class Acceptance(unittest.TestCase):
                                     ('Парк для посетителей', 'Супервелосипед появился в каталоге.')]:
                     result = first.post('/api/test-channel/posts', json={'title': title, 'body': body})
                     self.assertEqual(result.status_code, 201, result.text)
+                    outcome = result.json()
+                    if title == 'Велосипеды в парке':
+                        self.assertEqual(outcome['result'], 'matched')
+                        self.assertEqual(outcome['filters'], ['Транспорт'])
+                        personal_source = outcome['source_id']
+                        self.assertEqual([item['title'] for item in feed(first, source_id=personal_source,
+                                                                          article_id=outcome['article_id'])], [title])
+                    else:
+                        self.assertEqual(outcome['result'], 'no_match')
                 articles = feed(first)
                 self.assertEqual([item['title'] for item in articles], ['Велосипеды в парке'])
                 hits = articles[0]['matches'][0]['hits']
@@ -79,30 +90,39 @@ class Acceptance(unittest.TestCase):
                 rss = first.get(personal)
                 self.assertEqual(rss.status_code, 200)
                 self.assertEqual(len(XML.fromstring(rss.content).findall('./channel/item')), 4)
+                source = first.post('/api/sources', json={'url': 'https://example.org/city.atom'})
+                source_id = source.json()['id']
+                rule(first, terms=['tram'])
+                self.assertEqual([item['title'] for item in feed(first, source_id=source_id)], ['New tram schedule'])
+                self.assertEqual(len(feed(first)), 2)
                 self.assertEqual(first.post('/api/logout').status_code, 204)
                 self.assertEqual(register(first, 'Борис').status_code, 201)
                 rule(first, terms=['bicycle'])
                 self.assertEqual(first.put(f'/api/rules/{rule_id}', json={'title': 'Пример', 'kind': 'keyword',
                                                                          'terms': ['парк']}).status_code, 404)
                 self.assertEqual(feed(first), [])
+                self.assertEqual(first.get('/api/feed', params={'source_id': personal_source}).status_code, 404)
                 source = first.post('/api/sources', json={'url': 'https://example.org/city.atom'})
                 self.assertEqual(source.status_code, 201)
                 self.assertIsNone(source.json()['error'])
-                source_id = source.json()['id']
-                self.assertEqual(source.json()['entries'], 1)
+                self.assertEqual(source.json()['id'], source_id)
+                self.assertEqual(source.json()['entries'], 2)
                 empty = first.post('/api/sources', json={'url': 'https://example.org/empty'}).json()
                 self.assertEqual((empty['entries'], empty['error']), (0, None))
                 broken = first.post('/api/sources', json={'url': 'https://example.org/broken'})
                 self.assertTrue(broken.json()['error'])
                 checked = first.post(f'/api/sources/{source_id}/refresh').json()
-                self.assertEqual((checked['entries'], checked['articles']), (1, 1))
+                self.assertEqual((checked['entries'], checked['articles']), (2, 2))
                 preview = next(row for row in first.get('/api/sources?preview=true').json() if row['id'] == source_id)
-                self.assertEqual([item['title'] for item in preview['preview']], ['New bicycle route'])
+                self.assertEqual([item['title'] for item in preview['preview']], ['New tram schedule', 'New bicycle route'])
                 first.post('/api/refresh')
-                self.assertEqual([item['title'] for item in feed(first)], ['New bicycle route'])
+                self.assertEqual([item['title'] for item in feed(first, source_id=source_id)], ['New bicycle route'])
                 self.assertEqual(feed(first)[0]['link'], 'https://example.org/article')
                 self.assertEqual(first.get('/api/test-channel').json()['posts'], [])
                 self.assertEqual(first.post('/api/logout').status_code, 204)
+                self.assertEqual(first.post('/api/login', json={'name': 'Анна', 'password': 'p4ssword'}).status_code, 200)
+                self.assertEqual(first.delete(f'/api/sources/{source_id}').status_code, 204)
+                self.assertEqual(first.get('/api/feed', params={'source_id': source_id}).status_code, 404)
 
             version = 2
             with TestClient(create_app(root)) as restarted:

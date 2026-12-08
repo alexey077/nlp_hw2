@@ -10,6 +10,7 @@ let ruleRows = [];
 let epoch = 0;
 let feedBusy = false;
 let lastFeed = '';
+let feedSelection = {};
 let noticeTimer;
 
 const pages = {
@@ -100,10 +101,11 @@ function session(profile) {
   }
 }
 
-async function showView(name, focusSource = null) {
+async function showView(name, {sourceId = null, articleId = null, publication = null} = {}) {
   if (!user || !pages[name]) return;
   const ticket = ++epoch;
   view = name;
+  if (name === 'feed') feedSelection = {sourceId, articleId};
   lastFeed = '';
   const [label, title, description] = pages[name];
   $('section-label').textContent = label;
@@ -124,8 +126,8 @@ async function showView(name, focusSource = null) {
   try {
     if (name === 'feed') await renderFeed(ticket);
     if (name === 'rules') await renderRules(ticket);
-    if (name === 'sources') await renderSources(ticket, focusSource);
-    if (name === 'test') await renderTest(ticket);
+    if (name === 'sources') await renderSources(ticket, sourceId);
+    if (name === 'test') await renderTest(ticket, publication);
   } catch (error) {
     if (ticket === epoch) content.innerHTML = `<div class="panel error" role="alert">${escape(error.message)}</div>`;
   }
@@ -152,14 +154,17 @@ function articleCard(item) {
   </article>`;
 }
 
-function feedEmpty(feed, sources) {
+function feedEmpty(feed, sources, sourceId, articleId) {
   if (!feed.active_rules) {
     return `<div class="empty panel"><h2>Добавьте первый фильтр</h2><p>Подключите свой RSS или проверьте фильтр на учебной ленте.</p><div class="row"><button class="primary" data-view="sources">Добавить источник</button><button class="secondary" data-action="example-keyword">Пример по словам</button><button class="secondary" data-action="example-semantic">Пример по смыслу</button></div></div>`;
+  }
+  if (articleId && !feed.scanned) {
+    return '<div class="empty panel"><h2>Статья недоступна в этой ленте</h2></div>';
   }
   if (!feed.scanned) {
     const hasError = sources.some(source => source.error);
     const message = hasError ? 'Проверьте адрес RSS и повторите загрузку в разделе «Источники».' : 'Добавьте RSS с публикациями или напишите статью в тестовый канал.';
-    return `<div class="empty panel"><h2>В подписках пока нет новостей</h2><p>${message}</p><div class="row"><button class="secondary" data-view="sources">Открыть источники</button><button class="secondary" data-view="test">Тестовый канал</button></div></div>`;
+    return `<div class="empty panel"><h2>${sourceId ? 'В источнике пока нет новостей' : 'В подписках пока нет новостей'}</h2><p>${message}</p><div class="row"><button class="secondary" data-view="sources">Открыть источники</button><button class="secondary" data-view="test">Тестовый канал</button></div></div>`;
   }
   if (feed.active_topics === feed.active_rules && feed.semantic === 'loading') {
     return '<div class="empty panel" role="status"><h2>Семантическая модель загружается</h2><p>Лента обновится автоматически, когда модель будет готова.</p></div>';
@@ -174,21 +179,30 @@ async function renderFeed(ticket, polling = false) {
   if (polling && feedBusy) return;
   feedBusy = true;
   try {
-    const [feed, sources] = await Promise.all([api('feed'), api('sources')]);
+    const {sourceId, articleId} = feedSelection;
+    const params = new URLSearchParams();
+    if (sourceId) params.set('source_id', sourceId);
+    if (articleId) params.set('article_id', articleId);
+    const [feed, subscriptions] = await Promise.all([api(params.size ? `feed?${params}` : 'feed'), api('sources')]);
     if (ticket !== epoch || view !== 'feed') return;
-    const snapshot = JSON.stringify([feed, sources.map(({id, error}) => [id, error])]);
+    const sources = sourceId ? subscriptions.filter(source => source.id === sourceId) : subscriptions;
+    const snapshot = JSON.stringify([feed, sources.map(({id, title, error}) => [id, title, error])]);
     if (snapshot === lastFeed) return;
+    const firstRender = !lastFeed;
     lastFeed = snapshot;
     const opened = new Set([...content.querySelectorAll('details[open]')].map(node => node.dataset.article));
     const status = {ready: 'Готова', loading: 'Загружается', unavailable: 'Недоступна'}[feed.semantic];
     const items = feed.articles.map(articleCard).join('');
-    content.innerHTML = `<div class="layout"><div class="stack">${items || feedEmpty(feed, sources)}</div>
+    content.innerHTML = `<div class="layout"><div class="stack">${items || feedEmpty(feed, sources, sourceId, articleId)}</div>
       <aside class="panel summary"><span class="live">Автообновление</span><h2>Настройки ленты</h2>
+        ${sourceId ? `<strong>${escape(sources[0]?.title)}</strong><div class="row">${articleId ? `<button class="secondary" data-action="source-feed" data-id="${sourceId}">Весь канал</button>` : ''}<button class="secondary" data-view="feed">Все источники</button></div>` : ''}
         <dl><div><dt>Источники</dt><dd>${sources.length}</dd></div><div><dt>Фильтры</dt><dd>${feed.active_rules}</dd></div><div><dt>В ленте</dt><dd>${feed.articles.length}</dd></div></dl>
         <small>Семантическая модель: ${status}</small>
         ${sources.some(source => source.error) ? '<button class="secondary" data-view="sources">Проверить ошибки источников</button>' : ''}
       </aside></div>`;
-    content.querySelectorAll('details').forEach(node => { node.open = opened.has(node.dataset.article); });
+    content.querySelectorAll('details').forEach(node => {
+      node.open = opened.has(node.dataset.article) || (firstRender && Number(node.dataset.article) === articleId);
+    });
   } finally { feedBusy = false; }
 }
 
@@ -222,7 +236,7 @@ function sourceCard(source, active) {
     <h2>${escape(source.title)}</h2>${source.url ? `<p class="source-url">${escape(source.url)}</p>` : ''}
     ${source.error ? `<p class="error">${escape(source.error)}</p>` : ''}
     ${titles ? `<details class="explain" ${active ? 'open' : ''}><summary>${source.error || source.entries === 0 ? 'Последние сохранённые заголовки' : 'Последние заголовки'}</summary><ul class="source-titles">${titles}</ul><button class="secondary" data-action="new-rule">Добавить фильтр</button></details>` : ''}
-    <div class="row between source-detail"><small>${source.checked ? `Проверено ${escape(when(source.checked))}` : ''}</small><div class="row">${source.kind === 'external' ? `<button class="secondary" data-action="refresh-source" data-id="${source.id}">Проверить</button>` : ''}<button class="danger" data-action="remove-source" data-id="${source.id}">Отписаться</button></div></div>
+    <div class="row between source-detail"><small>${source.checked ? `Проверено ${escape(when(source.checked))}` : ''}</small><div class="row"><button class="secondary" data-action="source-feed" data-id="${source.id}">Показать в ленте</button>${source.kind === 'external' ? `<button class="secondary" data-action="refresh-source" data-id="${source.id}">Проверить</button>` : ''}<button class="danger" data-action="remove-source" data-id="${source.id}">Отписаться</button></div></div>
   </article>`;
 }
 
@@ -241,13 +255,28 @@ function notifySource(source) {
   notify(`Канал проверен. Записей в RSS: ${source.entries ?? source.articles}.`);
 }
 
-async function renderTest(ticket) {
+function publicationResult(publication) {
+  if (!publication) return '';
+  const descriptions = {
+    matched: 'В ленте по фильтрам: ' + (publication.filters ?? []).map(title => `«${title}»`).join(', ') + '.',
+    no_match: 'Ни один из ваших фильтров не сработал.',
+    no_rules: 'Добавьте фильтр, чтобы увидеть статью в ленте.',
+    unsubscribed: 'Подпишитесь на тестовый канал, чтобы увидеть его статьи в ленте.',
+    not_indexed: 'Лента пока не получила статью из RSS.',
+    semantic_loading: 'Семантическая модель загружается. Результат появится в ленте.',
+    semantic_unavailable: 'Семантическая модель недоступна. Проверьте статус в ленте.',
+  };
+  const link = publication.article_id ? `<button class="secondary" data-action="source-feed" data-id="${publication.source_id}" data-article="${publication.article_id}">Открыть в ленте</button>` : '';
+  return `<div class="hint publication-result"><p role="status"><strong>Статья опубликована в RSS.</strong><br>${escape(descriptions[publication.result])}</p>${link}</div>`;
+}
+
+async function renderTest(ticket, publication) {
   const data = await api('test-channel');
   if (ticket !== epoch) return;
   content.innerHTML = `<div class="layout"><div class="stack"><div class="panel section-panel"><h2>Новая статья</h2><form id="post-form">
     <label>Заголовок<input name="title" minlength="3" maxlength="300" required></label>
     <label>Текст<textarea name="body" rows="6" minlength="3" maxlength="8000" required></textarea></label>
-    <p class="error" role="alert" hidden></p><div class="row"><button class="primary">Опубликовать</button><button type="button" class="secondary" data-action="fill-post">Заполнить примером</button></div></form></div>
+    <p class="error" role="alert" hidden></p><div class="row"><button class="primary">Опубликовать</button><button type="button" class="secondary" data-action="fill-post">Заполнить примером</button></div></form>${publicationResult(publication)}</div>
     ${data.posts.map(post => `<article class="panel card"><small>${escape(when(post.published))}</small><h3>${escape(post.title)}</h3><p>${escape(post.body)}</p></article>`).join('')}</div>
     <aside class="panel section-panel"><h2>Адрес RSS</h2><label>Ссылка<input class="rss-url" id="rss-url" value="${escape(data.url)}" readonly></label>
     <div class="row"><button class="secondary" data-action="copy-rss">Копировать</button><a class="link" href="${escape(data.url)}" target="_blank" rel="noopener">Открыть RSS ↗</a></div>
@@ -310,7 +339,7 @@ ruleForm.addEventListener('submit', event => {
       await api(editing ? `rules/${editing}` : 'rules', editing ? 'PUT' : 'POST', payload);
       dialog.close();
       notify('Фильтр сохранён.');
-      await showView(view);
+      await showView(view, view === 'feed' ? feedSelection : {});
     } catch (error) { formError($('rule-error'), error); }
   });
 });
@@ -331,9 +360,11 @@ content.addEventListener('submit', event => {
     try {
       const result = await api(post ? 'test-channel/posts' : 'sources', 'POST', Object.fromEntries(new FormData(form)));
       if (ticket !== epoch) return;
-      if (post) notify('Статья опубликована в RSS.');
-      else notifySource(result);
-      await showView(post ? 'test' : 'sources', post ? null : result.id);
+      if (post) await showView('test', {publication: result});
+      else {
+        notifySource(result);
+        await showView('sources', {sourceId: result.id});
+      }
     } catch (error) { formError(errorBox, error); }
     finally { if (!post) button.textContent = 'Подписаться'; }
   });
@@ -351,12 +382,16 @@ document.addEventListener('click', event => {
   if (action === 'example-keyword') return openRule(examples.keyword);
   if (action === 'example-semantic') return openRule(examples.semantic);
   if (action === 'edit-rule' && rule) return openRule(rule, true);
+  if (action === 'source-feed') {
+    return showView('feed', {sourceId: Number(id), articleId: Number(button.dataset.article) || null});
+  }
   if (action === 'fill-post') {
     $('post-form').elements.title.value = 'Велосипедисты получили новую дорожку';
     $('post-form').elements.body.value = 'У парка открыли безопасный веломаршрут. Он соединяет набережную и жилой квартал.';
     return;
   }
   busy(button, async () => {
+    const ticket = epoch;
     if (action === 'toggle-rule' && rule) await api(`rules/${id}`, 'PUT', {...rule, enabled: !rule.enabled});
     if (action === 'delete-rule') {
       if (!confirm('Удалить этот фильтр?')) return;
@@ -364,13 +399,20 @@ document.addEventListener('click', event => {
     }
     if (action === 'remove-source') await api(`sources/${id}`, 'DELETE');
     if (action === 'refresh-source') {
-      const ticket = epoch;
       const source = await api(`sources/${id}/refresh`, 'POST');
       if (ticket !== epoch) return;
       notifySource(source);
-      return showView('sources', source.id);
+      return showView('sources', {sourceId: source.id});
     }
-    if (action === 'refresh') { await api('refresh', 'POST'); notify('Источники проверены.'); }
+    if (action === 'refresh') {
+      if (view === 'feed' && feedSelection.sourceId) {
+        const source = await api(`sources/${feedSelection.sourceId}/refresh`, 'POST');
+        if (ticket === epoch) notifySource(source);
+      } else {
+        await api('refresh', 'POST');
+        if (ticket === epoch) notify('Источники проверены.');
+      }
+    }
     if (action === 'subscribe-personal') await api('sources', 'POST', {url: $('rss-url').value});
     if (action === 'copy-rss') {
       if (navigator.clipboard) {
@@ -382,7 +424,7 @@ document.addEventListener('click', event => {
       }
       return;
     }
-    await showView(view);
+    if (ticket === epoch) await showView(view, view === 'feed' ? feedSelection : {});
   });
 });
 

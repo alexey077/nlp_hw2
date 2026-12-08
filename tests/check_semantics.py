@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from news.db import Database
-from news.engine import Semantics, article_input, passes_topic
+from news.engine import Semantics, article_input, matching_feed, passes_topic
 
 
 CASES = [
@@ -64,6 +64,7 @@ def main():
             if expected != (score >= .82):
                 print(f'{score:.3f} {"пропуск" if expected else "лишнее"}: {text}')
         check_public_news(engine)
+        check_search(engine)
 
 
 def check_public_news(engine):
@@ -84,10 +85,47 @@ def check_public_news(engine):
                 rows.append((item['relevant'], predicted))
     print('\n12 пересказов публикаций транспортного портала Москвы, Amtrak и NASA, порог 0.82')
     for variant, rows in variants.items():
-        tp = sum(gold and predicted for gold, predicted in rows)
-        fp = sum(not gold and predicted for gold, predicted in rows)
-        fn = sum(gold and not predicted for gold, predicted in rows)
-        print(f'{variant}: TP={tp} FP={fp} FN={fn} F1={2*tp/(2*tp+fp+fn):.3f}')
+        print_metrics(variant, rows)
+
+
+def print_metrics(label, rows):
+    tp = sum(gold and predicted for gold, predicted in rows)
+    fp = sum(not gold and predicted for gold, predicted in rows)
+    fn = sum(gold and not predicted for gold, predicted in rows)
+    precision = tp / (tp + fp) if tp + fp else 0
+    recall = tp / (tp + fn) if tp + fn else 0
+    f1 = 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else 0
+    print(f'{label}: TP={tp} FP={fp} FN={fn} precision={precision:.3f} recall={recall:.3f} F1={f1:.3f}')
+
+
+def check_search(engine):
+    groups = json.loads(Path(__file__).with_name('search_news.json').read_text(encoding='utf-8'))
+    results = []
+    for group in groups:
+        items = group['items']
+        rule = {'id': 1, 'title': group['title'], 'kind': 'keyword', 'mode': 'any',
+                'terms': group['keywords'], 'excludes': []}
+        keyword_matches = {item['source'] for item in matching_feed(items, [rule], engine)}
+        query = f"query: {group['topic']}"
+        passages = [article_input(item) for item in items]
+        vectors = engine.embed([query, *passages])
+        results.extend((item, item['source'] in keyword_matches, float(vectors[query] @ vectors[passage]))
+                       for item, passage in zip(items, passages))
+
+    print(f'\n{len(results)} пересказов открытых публикаций, {len(groups)} темы')
+    print_metrics('По словам', [(item['relevant'], matched) for item, matched, _ in results])
+    for threshold in (.80, .82, .84):
+        print_metrics(f'По смыслу, порог {threshold:.2f}',
+                      [(item['relevant'], passes_topic(score, threshold)) for item, _, score in results])
+
+    semantic_only = next(((item, score) for item, matched, score in results
+                          if item['relevant'] and not matched and passes_topic(score, .82)), None)
+    false_match = next(((item, score) for item, _, score in results
+                        if not item['relevant'] and passes_topic(score, .82) and not passes_topic(score, .84)), None)
+    for label, example in [('Нашлось только по смыслу', semantic_only), ('Лишнее при пороге 0.82', false_match)]:
+        if example:
+            item, score = example
+            print(f"{label}: {score:.3f} — {item['title']} ({item['source']})")
 
 
 if __name__ == '__main__':

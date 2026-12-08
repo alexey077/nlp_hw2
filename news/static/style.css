@@ -11,3 +11,4 @@ dialog{border:1px solid var(--line);border-radius:16px;box-shadow:0 22px 80px #1
 .source-card{scroll-margin-top:135px}.source-card:focus{outline:2px solid #178f79;outline-offset:3px}.explain .source-titles{margin-bottom:12px}.source-titles .link{display:inline-block;overflow-wrap:anywhere}.source-card details button{margin:5px 0}.source-form-panel{position:sticky;top:92px}
 @media(max-width:850px){.source-form-panel{top:132px}}
 @media(max-width:660px){.source-form-panel{order:-1;position:static}}
+.publication-result{display:grid;gap:10px;justify-items:start}.summary strong{overflow-wrap:anywhere}

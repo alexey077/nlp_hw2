@@ -1,0 +1,78 @@
+[
+  {
+    "title": "PostgreSQL в эксплуатации",
+    "topic": "Практика работы с PostgreSQL, написание запросов, настройка базы, репликация и сопровождение кластеров",
+    "keywords": ["PostgreSQL", "Postgres", "репликация", "SQL запрос", "автовакуум"],
+    "items": [
+      {"relevant": true, "title": "Пять ошибок опытных авторов SQL", "body": "Разбор особенностей запросов в PostgreSQL, которые могут дать неожиданный результат.", "source": "https://habr.com/ru/companies/otus/articles/1106840/"},
+      {"relevant": true, "title": "Кластер базы теряет координацию", "body": "Инженеры разобрали сбои хранилища состояния у оператора Zalando для кластеров Postgres.", "source": "https://habr.com/ru/companies/flant/articles/1116716/"},
+      {"relevant": true, "title": "Вставить запись один раз и сразу получить её", "body": "Новая команда в PostgreSQL 19 упрощает сценарий, когда такая строка уже существует.", "source": "https://habr.com/ru/articles/1117104/"},
+      {"relevant": true, "title": "Два клиента пытаются занять один интервал", "body": "Ограничение на пересечение диапазонов защищает систему бронирования даже при одновременной записи.", "source": "https://habr.com/ru/articles/1117030/"},
+      {"relevant": true, "title": "Старые версии строк копятся, хотя очистка запущена", "body": "В разборе смотрят, как отстающая реплика может удерживать нижнюю границу видимости транзакций.", "source": "https://habr.com/ru/articles/1116954/"},
+      {"relevant": true, "title": "Вычисляемые столбцы ведут себя по-разному в секциях", "body": "В PostgreSQL 18 можно задавать выражения для виртуальных и хранимых столбцов в секциях таблицы.", "source": "https://habr.com/ru/companies/ppr/articles/1115784/"},
+      {"relevant": false, "title": "Что поддерживает встраиваемое хранилище redb.Core", "body": "Обзор возможностей отдельной базы ключей и значений для Rust.", "source": "https://habr.com/ru/articles/1116990/"},
+      {"relevant": false, "title": "Две отечественные СУБД для переезда без правок приложения", "body": "Поставщик приглашает на показ Digital Q.DataBase и ruDB и рассказывает о совместимости.", "source": "https://habr.com/ru/companies/diasoft_company/articles/1116040/"},
+      {"relevant": false, "title": "Новые возможности 1С для склада и кассы", "body": "В обзоре перечислены изменения учёта, логистики и производственных операций.", "source": "https://habr.com/ru/companies/infostart/articles/1117556/"},
+      {"relevant": false, "title": "Как отследить версию 1С у заказчика", "body": "Команда описывает выпуск прикладных доработок и учёт установленных сборок.", "source": "https://habr.com/ru/companies/infostart/articles/1115928/"},
+      {"relevant": false, "title": "Valkey переносит слоты между узлами", "body": "Разработчики рассказывают про изменения распределённого хранилища и его механизм Raft.", "source": "https://habr.com/ru/companies/avito/articles/1115544/"},
+      {"relevant": false, "title": "Инженер восстанавливает данные с неисправного QNAP", "body": "Утраченный RAID5 собирают из образов накопителей в оперативной памяти.", "source": "https://habr.com/ru/articles/1115522/"}
+    ]
+  },
+  {
+    "title": "ИИ в разработке кода",
+    "topic": "Применение ИИ для написания и проверки программного кода, тестирование изменений и контроль агентов разработки",
+    "keywords": ["ИИ", "нейросеть", "Claude Code", "LLM", "код-ревью"],
+    "items": [
+      {"relevant": true, "title": "От спецификации до проверки находок", "body": "Разработчик описывает процесс в Claude Code, где изменения сопровождают тестами и отдельным ревью.", "source": "https://habr.com/ru/articles/1117546/"},
+      {"relevant": true, "title": "После генерации начинается проверка изменений", "body": "Команда обсуждает, сколько времени остаётся потратить на проверку работы программирующих агентов.", "source": "https://habr.com/ru/articles/1115646/"},
+      {"relevant": true, "title": "Замечания к изменениям в 1С теперь приходят из CI", "body": "Проверка кода языковой моделью запускается как обычная задача в пайплайне.", "source": "https://habr.com/ru/companies/ru_mts/articles/1115944/"},
+      {"relevant": true, "title": "Как внедрить программирующего помощника в закрытом репозитории", "body": "Авторы разбирают ограничения на использование внутреннего кода и условия внедрения.", "source": "https://habr.com/ru/articles/1116558/"},
+      {"relevant": true, "title": "Подтверждать ли предложенную правку автоматически", "body": "Часть серии об автономной разработке посвящена проверке изменений и обратной связи.", "source": "https://habr.com/ru/articles/1116556/"},
+      {"relevant": true, "title": "Какие разрешения дать агенту в рабочем репозитории", "body": "Инженеры описывают, как права и обратная связь влияют на самостоятельную работу над кодом.", "source": "https://habr.com/ru/articles/1116550/"},
+      {"relevant": false, "title": "Подключение личного хранилища паролей к ассистенту", "body": "Автор делится опытом настройки интерфейса к Vaultwarden и обработки зависаний.", "source": "https://habr.com/ru/articles/1117554/"},
+      {"relevant": false, "title": "Kyutai показала компактную модель", "body": "Заметка сравнивает качество модели на 31 миллион параметров с качеством более крупной.", "source": "https://habr.com/ru/companies/selectel/articles/1117516/"},
+      {"relevant": false, "title": "Вебинар о безопасной разметке данных", "body": "MWS AI рассказывает, как организовать подготовку конфиденциальных данных внутри компании.", "source": "https://habr.com/ru/companies/ru_mts/articles/1117512/"},
+      {"relevant": false, "title": "По каким признакам узнают текст от языковой модели", "body": "Автор обсуждает повторяющиеся особенности сгенерированной прозы и её восприятие.", "source": "https://habr.com/ru/companies/ru_mts/articles/1111638/"},
+      {"relevant": false, "title": "Что нейросеть меняет в работе дизайнера интерфейсов", "body": "Разбор обещаний заменить Figma и задач, которые остаются у UX-команды.", "source": "https://habr.com/ru/articles/1117496/"},
+      {"relevant": false, "title": "Модель в роли интервьюера", "body": "В публикации предлагают тренировать ответы на собеседовании с помощью уточняющих вопросов и обратной связи.", "source": "https://habr.com/ru/companies/bothub/articles/1117478/"}
+    ]
+  },
+  {
+    "title": "Мониторинг и разбор сбоев",
+    "topic": "Наблюдаемость работающих сервисов, мониторинг, анализ журналов и таймингов, оповещения и диагностика инцидентов",
+    "keywords": ["мониторинг", "лог", "Prometheus", "алерт", "инцидент", "наблюдаемость"],
+    "items": [
+      {"relevant": true, "title": "Тысячу сообщений об ошибках свели к одному шаблону", "body": "В Yandex Monium автоматически извлекают структуру повторяющихся записей журнала.", "source": "https://habr.com/ru/companies/yandex/articles/1114080/"},
+      {"relevant": true, "title": "Секунды теряются между чатом и ответом модели", "body": "Инженеры измеряют задержки на разных участках пути запроса через шлюз.", "source": "https://habr.com/ru/companies/agima/articles/1116118/"},
+      {"relevant": true, "title": "Графики в норме, покупатели не могут заказать товар", "body": "Команда магазина объясняет, как проверять работоспособность по пользовательским действиям.", "source": "https://habr.com/ru/companies/oggetto/articles/1116016/"},
+      {"relevant": true, "title": "Процент ошибочных запросов перестал быть сигналом", "body": "Правило Prometheus не срабатывает при полной остановке сервиса, когда метрики больше не поступают.", "source": "https://habr.com/ru/companies/otus/articles/1113994/"},
+      {"relevant": true, "title": "Сетевой анализатор видит пакеты, приложение их не получает", "body": "Автор ищет место потери трафика между интерфейсом Linux и процессом.", "source": "https://habr.com/ru/articles/1115718/"},
+      {"relevant": true, "title": "Учебное дежурство на примерах реальных аварий", "body": "Тренажёр показывает, как искать причину сбоя и проверять, что сервис восстановился.", "source": "https://habr.com/ru/articles/1115518/"},
+      {"relevant": false, "title": "ЦОДы переходят под временное управление", "body": "Публикация разбирает организационные изменения для команд, обслуживающих инфраструктуру.", "source": "https://habr.com/ru/articles/1117098/"},
+      {"relevant": false, "title": "Дата-центр собирают из готовых контейнеров", "body": "Cloud4U показывает устройство площадки, зоны размещения оборудования и инженерные системы.", "source": "https://habr.com/ru/companies/cloud4y/articles/1116960/"},
+      {"relevant": false, "title": "Распределение задач машинного обучения в Kubernetes", "body": "Сравнение подходов к совместному запуску вычислений с учётом топологии кластера.", "source": "https://habr.com/ru/companies/vktech/articles/1116882/"},
+      {"relevant": false, "title": "Добавление памяти замедлило сборку iOS", "body": "Разбор сравнивает время компиляции в виртуальных машинах на Mac mini при разных настройках.", "source": "https://habr.com/ru/companies/tbank/articles/1116030/"},
+      {"relevant": false, "title": "Вышел интерактивный курс по Kubernetes", "body": "Программу по настройке кластеров можно запускать в браузере или локально.", "source": "https://habr.com/ru/companies/aenix/articles/1116134/"},
+      {"relevant": false, "title": "Планировщик выбирает инфраструктуру сам", "body": "В статье описана архитектура платформы Kubernetes без ручного назначения вычислительных узлов.", "source": "https://habr.com/ru/companies/aenix/articles/1115542/"}
+    ]
+  },
+  {
+    "title": "Снимки звёзд и галактик из космоса",
+    "topic": "Научные результаты наблюдений звёзд, туманностей и галактик на снимках орбитального телескопа",
+    "keywords": ["телескоп", "галактика", "звезда", "туманность", "снимок"],
+    "items": [
+      {"relevant": true, "title": "В облаках Киля видны области рождения звёзд", "body": "Орбитальная обсерватория Roman получила широкое изображение комплекса газа и пыли.", "source": "https://science.nasa.gov/image-article/apod-2026-december-8-carina-nebula-complex-from-roman-space-telescope/"},
+      {"relevant": true, "title": "В Орионе рассмотрели множество молодых светил", "body": "Новые данные Roman показывают, в каких частях облака формируются звёзды.", "source": "https://science.nasa.gov/missions/roman-space-telescope/nasas-roman-image-of-orion-nebula-showcases-widespread-star-birth/"},
+      {"relevant": true, "title": "Космическая обсерватория заглянула в сердце Млечного Пути", "body": "Инфракрасное изображение Roman показывает центральную область вокруг массивной чёрной дыры.", "source": "https://science.nasa.gov/missions/roman-space-telescope/nasas-roman-reveals-milky-way-heart-home-of-monster-black-hole/"},
+      {"relevant": true, "title": "На новом кадре видно далёкое скопление галактик", "body": "Широкое поле обзора Roman позволило рассмотреть большое число объектов в одном наблюдении.", "source": "https://science.nasa.gov/missions/roman-space-telescope/nasas-roman-reveals-cosmic-confetti-sprinkled-in-distant-galaxy-cluster/"},
+      {"relevant": true, "title": "Один кадр показывает перемены в далёком звёздном острове", "body": "Учёные используют изображение Roman для изучения эволюции наблюдаемой структуры.", "source": "https://science.nasa.gov/missions/roman-space-telescope/in-single-new-image-nasas-roman-captures-galaxy-in-flux/"},
+      {"relevant": true, "title": "В Большом Магеллановом Облаке заметили необычные переменные источники", "body": "Наблюдения Roman за изменением яркости помогают изучать эти светила.", "source": "https://science.nasa.gov/missions/roman-space-telescope/nasas-roman-captures-oddball-stars-blinking-in-large-magellanic-cloud/"},
+      {"relevant": false, "title": "Спутник снял разлив реки Сент-Джонс", "body": "Наблюдения Земли помогли определить, где разошлась вода после паводка.", "source": "https://science.nasa.gov/earth/earth-observatory/flooding-along-the-saint-johns-river/"},
+      {"relevant": false, "title": "Коронограф прошёл проверку подавления света", "body": "Команда Roman заслонила свет Беты Киля в ходе проверки чувствительного прибора.", "source": "https://science.nasa.gov/missions/roman-space-telescope/nasas-roman-successfully-masks-glare-of-nearby-star-beta-carinae/"},
+      {"relevant": false, "title": "Европейская миссия изучает последствия отклонения астероида", "body": "Аппарат исследует двойную систему после эксперимента с изменением орбиты одного из тел.", "source": "https://habr.com/ru/articles/1117576/"},
+      {"relevant": false, "title": "Новый аппарат изучает границу солнечного ветра", "body": "Датчики IMAP измеряют частицы, чтобы составить карту взаимодействия гелиосферы с межзвёздной средой.", "source": "https://science.nasa.gov/mission/imap/"},
+      {"relevant": false, "title": "Аппарат Psyche направился к богатому металлами астероиду", "body": "Зонд должен выйти на орбиту объекта и изучить его состав.", "source": "https://science.nasa.gov/mission/psyche/mission-overview/"},
+      {"relevant": false, "title": "Экипаж Artemis II вернулся на Землю", "body": "Корабль Orion приводнился после пилотируемого облёта Луны.", "source": "https://www.nasa.gov/news-release/nasa-welcomes-record-setting-artemis-ii-moonfarers-back-to-earth/"}
+    ]
+  }
+]

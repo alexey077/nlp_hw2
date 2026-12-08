@@ -151,6 +151,10 @@ def parse_feed(raw, base=""):
     return title, articles
 
 
+def post_guid(source_id, post_id):
+    return f"svodka:{source_id}:{post_id}"
+
+
 def make_rss(title, posts, url=""):
     root = XML.Element("rss", version="2.0")
     channel = XML.SubElement(root, "channel")
@@ -159,7 +163,7 @@ def make_rss(title, posts, url=""):
     XML.SubElement(channel, "description").text = "Новости канала «Сводка»"
     for post in posts:
         item = XML.SubElement(channel, "item")
-        XML.SubElement(item, "guid", isPermaLink="false").text = f"svodka:{post['source_id']}:{post['id']}"
+        XML.SubElement(item, "guid", isPermaLink="false").text = post_guid(post["source_id"], post["id"])
         XML.SubElement(item, "title").text = post["title"]
         description = XML.SubElement(item, "description")
         # RSS descriptions carry HTML. Escape text before the XML serializer encodes it.

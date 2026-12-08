@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .db import Database, decode_rule, now
 from .engine import Semantics, matching_feed, tokens
-from .feeds import Aggregator, web_url
+from .feeds import Aggregator, post_guid, web_url
 
 STATIC = Path(__file__).parent / "static"
 COOKIE = "svodka_session"
@@ -150,6 +150,19 @@ def create_app(data_dir=None, interval=None):
     def get_personal(user_id):
         return db.one("SELECT * FROM sources WHERE owner=? AND kind='personal'", (user_id,))
 
+    def is_subscribed(user_id, source_id):
+        return db.one("SELECT 1 FROM subscriptions WHERE user_id=? AND source_id=?", (user_id, source_id)) is not None
+
+    def active_rules(user_id):
+        return [decode_rule(row) for row in db.all("SELECT * FROM rules WHERE user_id=? AND enabled=1 ORDER BY id", (user_id,))]
+
+    async def filter_articles(articles, rules):
+        async with feed_slots:
+            status = semantic.status
+            available = rules if status == "ready" else [rule for rule in rules if rule["kind"] == "keyword"]
+            matched = await asyncio.to_thread(matching_feed, articles, available, semantic)
+        return matched, status
+
     @app.get("/api/me")
     def me(user=Depends(get_user)):
         return user
@@ -277,14 +290,16 @@ def create_app(data_dir=None, interval=None):
         db.execute("DELETE FROM rules WHERE id=? AND user_id=?", (rule_id, user["id"]))
 
     @app.get("/api/feed")
-    async def user_feed(user=Depends(get_user)):
-        active = [rule for rule in rules(user) if rule["enabled"]]
+    async def user_feed(source_id: int | None = None, article_id: int | None = None, user=Depends(get_user)):
+        if source_id is not None and not is_subscribed(user["id"], source_id):
+            raise HTTPException(404, "Источник не найден в ваших подписках.")
+        active = active_rules(user["id"])
         articles = db.all("""SELECT a.*, s.title AS source FROM articles a JOIN sources s ON s.id=a.source_id
                              JOIN subscriptions u ON u.source_id=s.id WHERE u.user_id=?
-                             ORDER BY a.published DESC,a.id DESC LIMIT 600""", (user["id"],)) if active else []
-        async with feed_slots:
-            status = semantic.status
-            matched = await asyncio.to_thread(matching_feed, articles, active, semantic)
+                             AND (? IS NULL OR a.source_id=?) AND (? IS NULL OR a.id=?)
+                             ORDER BY a.published DESC,a.id DESC LIMIT 600""",
+                          (user["id"], source_id, source_id, article_id, article_id)) if active else []
+        matched, status = await filter_articles(articles, active)
         return {"articles": matched, "semantic": status, "active_rules": len(active),
                 "active_topics": sum(rule["kind"] == "semantic" for rule in active), "scanned": len(articles)}
 
@@ -292,8 +307,7 @@ def create_app(data_dir=None, interval=None):
     def test_channel(request: Request, user=Depends(get_user)):
         source = get_personal(user["id"])
         return {"url": str(request.url_for("personal_rss", slug=source["url"])),
-                "subscribed": bool(db.one("SELECT 1 FROM subscriptions WHERE user_id=? AND source_id=?",
-                                          (user["id"], source["id"]))),
+                "subscribed": is_subscribed(user["id"], source["id"]),
                 "posts": db.all("SELECT id,title,body,published FROM posts WHERE source_id=? ORDER BY id DESC LIMIT 30",
                                 (source["id"],))}
 
@@ -306,7 +320,23 @@ def create_app(data_dir=None, interval=None):
             post_id = conn.execute("INSERT INTO posts(source_id,title,body,published) VALUES(?,?,?,?)",
                                    (source["id"], data.title, data.body, now())).lastrowid
         await aggregator.refresh(source["id"])
-        return {"id": post_id}
+        outcome = {"id": post_id, "source_id": source["id"]}
+        if not is_subscribed(user["id"], source["id"]):
+            return {**outcome, "result": "unsubscribed"}
+        article = db.one("SELECT * FROM articles WHERE source_id=? AND guid=?",
+                         (source["id"], post_guid(source["id"], post_id)))
+        if not article:
+            return {**outcome, "result": "not_indexed"}
+        active = active_rules(user["id"])
+        if not active:
+            return {**outcome, "result": "no_rules"}
+        matched, status = await filter_articles([article], active)
+        if matched:
+            return {**outcome, "result": "matched", "article_id": article["id"],
+                    "filters": [match["title"] for match in matched[0]["matches"]]}
+        if status != "ready" and any(rule["kind"] == "semantic" for rule in active):
+            return {**outcome, "result": f"semantic_{status}"}
+        return {**outcome, "result": "no_match"}
 
     @app.get("/rss/{slug}", name="personal_rss", include_in_schema=False)
     def personal_rss(slug: str, request: Request):
