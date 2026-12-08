@@ -1,8 +1,12 @@
 import asyncio
+import hashlib
 import ipaddress
+import json
 import logging
 import socket
+import time
 from calendar import timegm
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -18,6 +22,7 @@ from .db import now
 
 logger = logging.getLogger(__name__)
 MAX_BYTES = 5 * 1024 * 1024
+CONTENT_ID_PREFIX = "content:sha256:"
 DEMO = [
     ("Новый веломаршрут откроют вдоль реки", "Проект соединит два района защищённой полосой для велосипедистов. Часть пути пройдёт через набережную."),
     ("Врачи испытали метод диагностики по снимкам", "Алгоритм машинного обучения помогает рентгенологам находить ранние признаки заболеваний на изображениях."),
@@ -26,6 +31,23 @@ DEMO = [
     ("Школы получили комплект для занятий робототехникой", "На уроках старшеклассники будут собирать и программировать роботов."),
     ("Орнитологи начали весенний учёт птиц", "Волонтёры отмечают перелётные виды и собирают данные о местах гнездования."),
 ]
+
+
+class InvalidFeed(ValueError):
+    pass
+
+
+class UnavailableFeed(Exception):
+    pass
+
+
+@dataclass
+class DownloadedFeed:
+    url: str
+    title: str
+    items: list
+    etag: str | None
+    modified: str | None
 
 
 class PlainText(HTMLParser):
@@ -69,9 +91,13 @@ def web_url(value):
             raise ValueError
         if p.port not in {None, 80, 443} or any(ch.isspace() or ord(ch) < 32 for ch in value):
             raise ValueError
-        return p._replace(fragment="").geturl()
+        host = p.hostname
+        host = f"[{host}]" if ":" in host else host.encode("idna").decode("ascii")
+        port = p.port
+        netloc = f"{host}:{port}" if port and port != {"http": 80, "https": 443}[p.scheme] else host
+        return p._replace(netloc=netloc, path=p.path or "/", fragment="").geturl()
     except (ValueError, TypeError) as exc:
-        raise ValueError("Укажите публичный адрес RSS по HTTP или HTTPS.") from exc
+        raise InvalidFeed("Укажите публичный адрес RSS по HTTP или HTTPS.") from exc
 
 
 def public_host(host):
@@ -80,7 +106,7 @@ def public_host(host):
     except ValueError:
         return
     if not ip.is_global or ip.is_multicast or ip.is_reserved:
-        raise ValueError("Канал должен быть доступен по публичному адресу.")
+        raise InvalidFeed("Канал должен быть доступен по публичному адресу.")
 
 
 class PublicResolver(AbstractResolver):
@@ -110,20 +136,32 @@ async def download(session, url, headers):
             if response.status == 304:
                 return None, url, response.headers
             if response.status != 200:
-                raise ValueError(f"Источник ответил HTTP {response.status}.")
+                message = f"Источник ответил HTTP {response.status}."
+                if response.status in {408, 425, 429} or response.status >= 500:
+                    raise UnavailableFeed(message)
+                raise InvalidFeed(message)
             data = bytearray()
             async for chunk in response.content.iter_chunked(65536):
                 data.extend(chunk)
                 if len(data) > MAX_BYTES:
-                    raise ValueError("RSS больше 5 МБ.")
+                    raise InvalidFeed("RSS больше 5 МБ.")
             return bytes(data), url, response.headers
-    raise ValueError("Слишком много перенаправлений.")
+    raise InvalidFeed("Слишком много перенаправлений.")
 
 
 def parse_feed(raw, base=""):
-    root = fromstring(raw)
-    if root.tag.rsplit("}", 1)[-1].lower() not in {"rss", "rdf", "feed"}:
-        raise ValueError("По этому адресу нет RSS или Atom. Укажите ссылку на ленту.")
+    try:
+        root = fromstring(raw)
+    except (XML.ParseError, DefusedXmlException) as exc:
+        raise InvalidFeed("Не удалось прочитать RSS или Atom. Проверьте ссылку на ленту.") from exc
+    kind = root.tag.rsplit("}", 1)[-1].lower()
+    children = {child.tag.rsplit("}", 1)[-1] for child in root}
+    if kind not in {"rss", "rdf", "feed"}:
+        raise InvalidFeed("По этому адресу нет RSS или Atom. Укажите ссылку на ленту.")
+    if kind in {"rss", "rdf"} and "channel" not in children:
+        raise InvalidFeed("В RSS отсутствует обязательный блок канала.")
+    if kind == "feed" and not children.intersection({"title", "id", "updated", "modified", "entry"}):
+        raise InvalidFeed("В Atom отсутствует описание канала.")
     result = feedparser.parse(raw, response_headers={"content-location": base})
     articles = []
     for entry in result.entries[:300]:
@@ -142,11 +180,16 @@ def parse_feed(raw, base=""):
             link = ""
         date = entry.get("published_parsed") or entry.get("updated_parsed")
         try:
-            stamp = datetime.fromtimestamp(timegm(date), timezone.utc).isoformat(timespec="seconds") if date else now()
+            stamp = datetime.fromtimestamp(timegm(date), timezone.utc).isoformat(timespec="seconds") if date else ""
         except (OverflowError, ValueError, OSError):
-            stamp = now()
-        guid = str(entry.get("id") or link or title)[:1000]
-        articles.append((guid, title, body, link, stamp))
+            stamp = ""
+        guid = str(entry.get("id") or "").strip() or link
+        if not guid:
+            identity = json.dumps([title, body, stamp], ensure_ascii=False).encode()
+            guid = CONTENT_ID_PREFIX + hashlib.sha256(identity).hexdigest()
+        elif len(guid) > 1000:
+            guid = "id:sha256:" + hashlib.sha256(guid.encode()).hexdigest()
+        articles.append((guid, title, body, link, stamp or now()))
     title = text_value(result.feed.get("title", ""), result.feed.get("title_detail", {}), 160)
     return title, articles
 
@@ -181,6 +224,7 @@ class Aggregator:
         self.session = None
         self.locks = {}
         self.slots = asyncio.Semaphore(6)
+        self.retry = {}
 
     async def open(self):
         self.session = aiohttp.ClientSession(
@@ -200,6 +244,59 @@ class Aggregator:
         posts = self.db.all("SELECT * FROM posts WHERE source_id=? ORDER BY id DESC LIMIT 300", (source["id"],))
         return make_rss(source["title"], posts, url)
 
+    async def fetch_external(self, url, headers):
+        try:
+            raw, final_url, response_headers = await asyncio.wait_for(download(self.session, url, headers), 14)
+        except (TimeoutError, aiohttp.ClientError, OSError) as exc:
+            raise UnavailableFeed("Источник недоступен или слишком долго отвечает.") from exc
+        if raw is None:
+            if headers:
+                return None
+            raise InvalidFeed("Источник не вернул RSS или Atom. Проверьте ссылку на ленту.")
+        title, items = await asyncio.to_thread(parse_feed, raw, final_url)
+        return DownloadedFeed(final_url, title, items, response_headers.get("ETag"), response_headers.get("Last-Modified"))
+
+    async def subscribe(self, user_id, url):
+        with self.db.connect() as conn:
+            known = conn.execute("SELECT source_id FROM source_addresses WHERE url=?", (url,)).fetchone()
+            if known:
+                conn.execute("INSERT OR IGNORE INTO subscriptions VALUES (?,?)", (user_id, known[0]))
+                return known[0]
+
+        async with self.slots:
+            feed = await self.fetch_external(url, {})
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            known = conn.execute("""SELECT source_id FROM source_addresses WHERE url IN (?,?)
+                                  ORDER BY url = ? DESC LIMIT 1""", (url, feed.url, feed.url)).fetchone()
+            if known:
+                source_id = known[0]
+            else:
+                source_id = conn.execute("INSERT INTO sources(url,title,kind) VALUES (?,?,'external')",
+                                         (feed.url, feed.title or urlsplit(feed.url).hostname)).lastrowid
+                self.store(conn, source_id, feed)
+            conn.executemany("INSERT OR IGNORE INTO source_addresses VALUES (?,?)",
+                             [(url, source_id), (feed.url, source_id)])
+            conn.execute("INSERT OR IGNORE INTO subscriptions VALUES (?,?)", (user_id, source_id))
+        return source_id
+
+    def store(self, conn, source_id, feed):
+        for guid, title, body, link, _ in feed.items:
+            if guid.startswith(CONTENT_ID_PREFIX):
+                # Reuse a matching row written by older versions that used the title as the ID.
+                conn.execute("""UPDATE articles SET guid=? WHERE source_id=? AND guid=? AND title=? AND body=? AND link=?
+                                AND NOT EXISTS (SELECT 1 FROM articles WHERE source_id=? AND guid=?)""",
+                             (guid, source_id, title, title, body, link, source_id, guid))
+        conn.executemany("""INSERT INTO articles(source_id,guid,title,body,link,published)
+                            VALUES (?,?,?,?,?,?) ON CONFLICT(source_id,guid) DO UPDATE SET
+                            title=excluded.title, body=excluded.body, link=excluded.link
+                            WHERE title!=excluded.title OR body!=excluded.body OR link!=excluded.link""",
+                         [(source_id, *item) for item in reversed(feed.items)])
+        checked = now()
+        conn.execute("""UPDATE sources SET title=coalesce(nullif(?,''),title), etag=?, modified=?, entries=?,
+                        checked=?, succeeded=?, error=NULL WHERE id=?""",
+                     (feed.title, feed.etag, feed.modified, len({item[0] for item in feed.items}), checked, checked, source_id))
+
     async def refresh(self, source_id):
         lock = self.locks.setdefault(source_id, asyncio.Lock())
         async with lock, self.slots:
@@ -212,36 +309,39 @@ class Aggregator:
                     if source["entries"] is not None:
                         headers = {key: source[col] for key, col in
                                    [("If-None-Match", "etag"), ("If-Modified-Since", "modified")] if source[col]}
-                    raw, url, response_headers = await asyncio.wait_for(download(self.session, source["url"], headers), 14)
+                    feed = await self.fetch_external(source["url"], headers)
                 else:
-                    raw, url, response_headers = self.rss(source), "", {}
-                if raw is not None:
-                    title, items = await asyncio.to_thread(parse_feed, raw, url)
+                    title, items = await asyncio.to_thread(parse_feed, self.rss(source))
+                    feed = DownloadedFeed("", title, items, None, None)
+                if feed:
                     with self.db.connect() as conn:
-                        conn.executemany("""INSERT INTO articles(source_id,guid,title,body,link,published)
-                            VALUES (?,?,?,?,?,?) ON CONFLICT(source_id,guid) DO UPDATE SET
-                            title=excluded.title, body=excluded.body, link=excluded.link""",
-                                         [(source_id, *item) for item in reversed(items)])
-                        conn.execute("UPDATE sources SET title=?, etag=?, modified=?, entries=?, checked=?, error=NULL WHERE id=?",
-                                     (title or source["title"], response_headers.get("ETag"),
-                                      response_headers.get("Last-Modified"), len({item[0] for item in items}), now(), source_id))
+                        self.store(conn, source_id, feed)
+                        if source["kind"] == "external":
+                            conn.execute("INSERT OR IGNORE INTO source_addresses VALUES (?,?)", (feed.url, source_id))
                 else:
-                    self.db.execute("UPDATE sources SET checked=?, error=NULL WHERE id=?", (now(), source_id))
+                    checked = now()
+                    self.db.execute("UPDATE sources SET checked=?, succeeded=?, error=NULL WHERE id=?",
+                                    (checked, checked, source_id))
+                self.retry.pop(source_id, None)
             except Exception as exc:
-                if isinstance(exc, (TimeoutError, aiohttp.ClientError, OSError)):
-                    error = "Источник недоступен или слишком долго отвечает."
-                elif isinstance(exc, (XML.ParseError, DefusedXmlException)):
-                    error = "Не удалось прочитать RSS или Atom. Проверьте ссылку на ленту."
-                elif isinstance(exc, ValueError):
+                if isinstance(exc, (InvalidFeed, UnavailableFeed)):
                     error = str(exc)
                 else:
                     error = "Не удалось прочитать RSS или Atom."
+                if isinstance(exc, UnavailableFeed):
+                    attempts = min(self.retry.get(source_id, (0, 0))[0] + 1, 6)
+                    delay = min(self.interval * 2**attempts, max(self.interval, 900))
+                    self.retry[source_id] = attempts, time.monotonic() + delay
+                else:
+                    self.retry.pop(source_id, None)
                 logger.info("RSS %s: %s", source_id, type(exc).__name__)
                 self.db.execute("UPDATE sources SET checked=?, error=? WHERE id=?", (now(), error, source_id))
 
     async def run(self):
         while True:
             sources = self.db.all("SELECT DISTINCT s.id FROM sources s JOIN subscriptions u ON u.source_id=s.id WHERE s.kind='external'")
+            current = time.monotonic()
+            sources = [source for source in sources if self.retry.get(source["id"], (0, 0))[1] <= current]
             for i in range(0, len(sources), 12):
                 await asyncio.gather(*(self.refresh(s["id"]) for s in sources[i:i + 12]))
             await asyncio.sleep(self.interval)

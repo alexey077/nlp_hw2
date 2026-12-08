@@ -12,14 +12,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .db import Database, decode_rule, now
-from .engine import Semantics, matching_feed, preview_rule, tokens
-from .feeds import Aggregator, post_guid, web_url
+from .engine import Semantics, locate, matching_feed, model_directory, preview_rule, tokens
+from .feeds import Aggregator, InvalidFeed, UnavailableFeed, post_guid, web_url
 
 STATIC = Path(__file__).parent / "static"
 COOKIE = "svodka_session"
@@ -46,7 +46,7 @@ class PostInput(Input):
 
 class RuleInput(Input):
     title: str = Field(min_length=2, max_length=70)
-    kind: str = Field(pattern="^(keyword|semantic)$")
+    kind: str = Field(pattern="^(keyword|semantic|hybrid)$")
     terms: list[str] = Field(default_factory=list, max_length=24)
     excludes: list[str] = Field(default_factory=list, max_length=24)
     mode: str = Field(default="any", pattern="^(any|all)$")
@@ -77,21 +77,33 @@ def make_session(db, response, user_id, secure):
     response.set_cookie(COOKIE, token, max_age=SESSION_AGE, httponly=True, samesite="strict", secure=secure)
 
 
+def invalid_field(field, message):
+    return HTTPException(422, [{"loc": ["body", field], "msg": message, "type": "value_error"}])
+
+
 def normalized_rule(data):
-    def clean(values):
+    def clean(values, field):
         terms = list(dict.fromkeys(value.strip().casefold() for value in values if value.strip()))
         if any(len(term) > 100 or not tokens(term) for term in terms):
-            raise HTTPException(422, "Добавьте слова или фразы длиной до 100 символов.")
+            raise invalid_field(field, "Добавьте слова или фразы длиной до 100 символов.")
         return terms
 
-    terms, excludes = clean(data.terms), clean(data.excludes)
-    if data.kind == "keyword" and not terms:
-        raise HTTPException(422, "Добавьте хотя бы одно ключевое слово.")
-    if data.kind == "semantic" and len(data.topic) < 3:
-        raise HTTPException(422, "Опишите тему словами или одной фразой.")
-    exclude_topic = data.exclude_topic if data.kind == "semantic" else ""
-    if exclude_topic and exclude_topic.casefold() == data.topic.casefold():
-        raise HTTPException(422, "Укажите другую тему для исключения.")
+    terms = clean(data.terms, "terms")
+    excludes = clean(data.excludes, "excludes")
+    if data.kind != "semantic":
+        if not terms:
+            raise invalid_field("terms", "Добавьте хотя бы одно ключевое слово.")
+        blocked = [term for term in terms if locate(excludes, {"term": tokens(term)})]
+        if blocked and (data.mode == "all" or len(blocked) == len(terms)):
+            conflicts = ", ".join(f"«{term}»" for term in blocked)
+            raise invalid_field("excludes", f"Исключения блокируют совпадения по словам {conflicts}. Уточните условия фильтра.")
+    exclude_topic = ""
+    if data.kind != "keyword":
+        if len(data.topic) < 3 or not tokens(data.topic):
+            raise invalid_field("topic", "Опишите тему словами или одной фразой.")
+        exclude_topic = data.exclude_topic
+        if exclude_topic and exclude_topic.casefold() == data.topic.casefold():
+            raise invalid_field("exclude_topic", "Укажите другую тему для исключения.")
     return {**data.model_dump(exclude={"source_id"}), "terms": terms, "excludes": excludes, "exclude_topic": exclude_topic}
 
 
@@ -105,7 +117,7 @@ def create_app(data_dir=None, interval=None):
     directory = Path(data_dir or os.environ.get("NEWS_DATA", "data"))
     refresh_interval = interval or max(5, int(os.environ.get("NEWS_POLL_SECONDS", "25")))
     db = Database(directory / "news.sqlite3")
-    semantic = Semantics(db, directory / "model")
+    semantic = Semantics(db, model_directory(directory))
     aggregator = Aggregator(db, refresh_interval)
     feed_slots = asyncio.Semaphore(2)
 
@@ -145,7 +157,7 @@ def create_app(data_dir=None, interval=None):
                 return Response(status_code=403)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
-        if request.url.path.startswith("/api/"):
+        if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -167,22 +179,22 @@ def create_app(data_dir=None, interval=None):
         if source_id is not None and not is_subscribed(user_id, source_id):
             raise HTTPException(404, "Источник не найден в ваших подписках.")
 
-    def subscribed_articles(user_id, source_id, article_id=None, limit=600):
-        return db.all("""SELECT a.*, s.title AS source FROM articles a JOIN sources s ON s.id=a.source_id
+    def subscribed_articles(conn, user_id, source_id, article_id=None, limit=600):
+        rows = conn.execute("""SELECT a.*, s.title AS source FROM articles a JOIN sources s ON s.id=a.source_id
                          JOIN subscriptions u ON u.source_id=s.id WHERE u.user_id=?
                          AND (? IS NULL OR a.source_id=?) AND (? IS NULL OR a.id=?)
                          ORDER BY a.published DESC,a.id DESC LIMIT ?""",
                       (user_id, source_id, source_id, article_id, article_id, limit))
+        return [dict(row) for row in rows]
 
-    def active_rules(user_id):
-        return [decode_rule(row) for row in db.all("SELECT * FROM rules WHERE user_id=? AND enabled=1 ORDER BY id", (user_id,))]
+    def active_rules(conn, user_id):
+        rows = conn.execute("SELECT * FROM rules WHERE user_id=? AND enabled=1 ORDER BY id", (user_id,))
+        return [decode_rule(dict(row)) for row in rows]
 
-    async def filter_articles(articles, rules):
+    async def filter_articles(articles, rules, status):
         async with feed_slots:
-            status = semantic.status
             available = rules if status == "ready" else [rule for rule in rules if rule["kind"] == "keyword"]
-            matched = await asyncio.to_thread(matching_feed, articles, available, semantic)
-        return matched, status
+            return await asyncio.to_thread(matching_feed, articles, available, semantic)
 
     @app.get("/api/me")
     def me(user=Depends(get_user)):
@@ -224,7 +236,7 @@ def create_app(data_dir=None, interval=None):
         response.delete_cookie(COOKIE)
 
     def subscribed_sources(user_id, source_id=None):
-        return db.all("""SELECT s.id,s.kind,s.title,s.checked,s.error,s.entries,
+        return db.all("""SELECT s.id,s.kind,s.title,s.checked,s.succeeded,s.error,s.entries,
                          CASE WHEN s.kind='external' THEN s.url END AS url,
                          (SELECT count(*) FROM articles a WHERE a.source_id=s.id) AS articles
                          FROM sources s JOIN subscriptions u ON u.source_id=s.id
@@ -244,8 +256,8 @@ def create_app(data_dir=None, interval=None):
     async def add_source(data: SourceInput, request: Request, user=Depends(get_user)):
         try:
             url = web_url(data.url)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+        except InvalidFeed as exc:
+            raise invalid_field("url", str(exc)) from exc
         parts = urlsplit(url)
         if parts.netloc == request.url.netloc and parts.path.startswith("/rss/"):
             source = db.one("SELECT id FROM sources WHERE kind='personal' AND url=?",
@@ -254,12 +266,14 @@ def create_app(data_dir=None, interval=None):
                 raise HTTPException(422, "Тестовый канал доступен в профиле его владельца.")
             source_id = source["id"]
             db.execute("INSERT OR IGNORE INTO subscriptions VALUES(?,?)", (user["id"], source_id))
+            await aggregator.refresh(source_id)
         else:
-            with db.connect() as conn:
-                conn.execute("INSERT OR IGNORE INTO sources(url,title,kind) VALUES(?,?,'external')", (url, parts.hostname))
-                source_id = conn.execute("SELECT id FROM sources WHERE url=?", (url,)).fetchone()[0]
-                conn.execute("INSERT OR IGNORE INTO subscriptions VALUES(?,?)", (user["id"], source_id))
-        await aggregator.refresh(source_id)
+            try:
+                source_id = await aggregator.subscribe(user["id"], url)
+            except InvalidFeed as exc:
+                raise invalid_field("url", str(exc)) from exc
+            except UnavailableFeed as exc:
+                raise HTTPException(503, f"{exc} Повторите попытку позже.") from exc
         rows = subscribed_sources(user["id"], source_id)
         if not rows:
             raise HTTPException(404, "Подписка уже удалена.")
@@ -294,10 +308,11 @@ def create_app(data_dir=None, interval=None):
     async def preview(data: PreviewInput, user=Depends(get_user)):
         check_subscription(user["id"], data.source_id)
         rule = {"id": None, **normalized_rule(data)}
-        articles = subscribed_articles(user["id"], data.source_id, limit=60)
+        with db.connect() as conn:
+            articles = subscribed_articles(conn, user["id"], data.source_id, limit=60)
         async with feed_slots:
             status = semantic.status
-            if rule["kind"] == "semantic" and status != "ready":
+            if rule["kind"] != "keyword" and status != "ready":
                 return {"semantic": status, "checked": 0, "matched": 0, "accepted": [], "rejected": []}
             result = await asyncio.to_thread(preview_rule, articles, rule, semantic)
         return {"semantic": status, **result}
@@ -323,13 +338,28 @@ def create_app(data_dir=None, interval=None):
         db.execute("DELETE FROM rules WHERE id=? AND user_id=?", (rule_id, user["id"]))
 
     @app.get("/api/feed")
-    async def user_feed(source_id: int | None = None, article_id: int | None = None, user=Depends(get_user)):
-        check_subscription(user["id"], source_id)
-        active = active_rules(user["id"])
-        articles = subscribed_articles(user["id"], source_id, article_id) if active else []
-        matched, status = await filter_articles(articles, active)
+    async def user_feed(request: Request, response: Response,
+                        source_id: int | None = Query(None, ge=1, le=2**63 - 1),
+                        article_id: int | None = Query(None, ge=1, le=2**63 - 1), user=Depends(get_user)):
+        status = semantic.status
+        with db.connect() as conn:
+            conn.execute("BEGIN")
+            sources = [tuple(row) for row in conn.execute(
+                """SELECT s.id,s.title,s.revision FROM sources s JOIN subscriptions u ON s.id=u.source_id
+                   WHERE u.user_id=? AND (? IS NULL OR s.id=?) ORDER BY s.id""", (user["id"], source_id, source_id))]
+            if source_id is not None and not sources:
+                raise HTTPException(404, "Источник не найден в ваших подписках.")
+            active = active_rules(conn, user["id"])
+            version = json.dumps([user["id"], article_id, status, sources, active])
+            etag = f'"{secret_hash(version)}"'
+            headers = {"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Cookie"}
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers=headers)
+            articles = subscribed_articles(conn, user["id"], source_id, article_id) if active else []
+        response.headers.update(headers)
+        matched = await filter_articles(articles, active, status)
         return {"articles": matched, "semantic": status, "active_rules": len(active),
-                "active_topics": sum(rule["kind"] == "semantic" for rule in active), "scanned": len(articles)}
+                "active_topics": sum(rule["kind"] != "keyword" for rule in active), "scanned": len(articles)}
 
     @app.get("/api/test-channel")
     def test_channel(request: Request, user=Depends(get_user)):
@@ -355,14 +385,16 @@ def create_app(data_dir=None, interval=None):
                          (source["id"], post_guid(source["id"], post_id)))
         if not article:
             return {**outcome, "result": "not_indexed"}
-        active = active_rules(user["id"])
+        with db.connect() as conn:
+            active = active_rules(conn, user["id"])
         if not active:
             return {**outcome, "result": "no_rules"}
-        matched, status = await filter_articles([article], active)
+        status = semantic.status
+        matched = await filter_articles([article], active, status)
         if matched:
             return {**outcome, "result": "matched", "article_id": article["id"],
                     "filters": [match["title"] for match in matched[0]["matches"]]}
-        if status != "ready" and any(rule["kind"] == "semantic" for rule in active):
+        if status != "ready" and any(rule["kind"] != "keyword" for rule in active):
             return {**outcome, "result": f"semantic_{status}"}
         return {**outcome, "result": "no_match"}
 

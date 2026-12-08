@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS sources (
     id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('external', 'demo', 'personal')),
     owner INTEGER REFERENCES users(id), etag TEXT, modified TEXT,
-    checked TEXT, error TEXT, entries INTEGER
+    checked TEXT, error TEXT, entries INTEGER, succeeded TEXT, revision INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS source_addresses (
+    url TEXT PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS subscriptions (
     user_id INTEGER NOT NULL REFERENCES users(id), source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -57,10 +60,23 @@ class Database:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
-            if "entries" not in {row[1] for row in conn.execute("PRAGMA table_info(sources)")}:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(sources)")}
+            if "entries" not in columns:
                 conn.execute("ALTER TABLE sources ADD COLUMN entries INTEGER")
+            if "succeeded" not in columns:
+                conn.execute("ALTER TABLE sources ADD COLUMN succeeded TEXT")
+                conn.execute("UPDATE sources SET succeeded=checked WHERE entries IS NOT NULL AND error IS NULL")
+            if "revision" not in columns:
+                conn.execute("ALTER TABLE sources ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+            for event, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+                conn.execute(f"""CREATE TRIGGER IF NOT EXISTS source_revision_{event.lower()}
+                    AFTER {event} ON articles BEGIN
+                      UPDATE sources SET revision=revision+1 WHERE id={row}.source_id;
+                    END""")
             if "exclude_topic" not in {row[1] for row in conn.execute("PRAGMA table_info(rules)")}:
                 conn.execute("ALTER TABLE rules ADD COLUMN exclude_topic TEXT NOT NULL DEFAULT ''")
+            conn.execute("""INSERT OR IGNORE INTO source_addresses(url,source_id)
+                            SELECT url,id FROM sources WHERE kind='external'""")
 
     @contextmanager
     def connect(self):

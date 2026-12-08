@@ -29,6 +29,8 @@ const examples = {
   semantic: {title: 'ИИ в медицине', kind: 'semantic', topic: 'Искусственный интеллект для диагностики болезней по медицинским снимкам', threshold: .82},
 };
 
+const ruleKinds = {keyword: 'По словам', semantic: 'По смыслу', hybrid: 'По смыслу и словам'};
+
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
 }
@@ -47,8 +49,11 @@ async function api(path, method = 'GET', body) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const message = typeof data.detail === 'string' ? data.detail : 'Проверьте заполнение полей и попробуйте ещё раз.';
-    throw new Error(message);
+    const field = Array.isArray(data.detail) ? data.detail[0] : null;
+    const message = typeof data.detail === 'string' ? data.detail : field?.type === 'value_error' ? field.msg : 'Проверьте заполнение поля и попробуйте ещё раз.';
+    const error = new Error(message);
+    error.field = field?.loc?.[1];
+    throw error;
   }
   return data;
 }
@@ -64,6 +69,34 @@ function notify(message, failed = false) {
 function formError(target, error) {
   target.textContent = error?.message ?? '';
   target.hidden = !error;
+}
+
+function clearFieldError(form) {
+  const input = form.querySelector('[aria-invalid="true"]');
+  if (input) {
+    $(input.getAttribute('aria-describedby'))?.remove();
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
+  }
+}
+
+function showFormError(form, fallback, error) {
+  clearFieldError(form);
+  const input = form.elements[error.field];
+  if (!(input instanceof HTMLElement) || input.closest('[hidden]')) {
+    formError(fallback, error);
+    return;
+  }
+  formError(fallback);
+  const message = document.createElement('small');
+  message.id = `${form.id}-field-error`;
+  message.className = 'error';
+  message.setAttribute('role', 'alert');
+  message.textContent = error.message;
+  input.after(message);
+  input.setAttribute('aria-invalid', 'true');
+  input.setAttribute('aria-describedby', message.id);
+  input.focus();
 }
 
 async function busy(button, callback) {
@@ -139,12 +172,13 @@ async function showView(name, {sourceId = null, articleId = null, publication = 
 
 function explain(match, showName = true) {
   const name = showName ? `<strong>${escape(match.title)}</strong> · ` : '';
-  if (match.kind === 'semantic') {
+  const hits = match.hits?.map(hit => `«${escape(hit.text)}» (${hit.field === 'title' ? 'заголовок' : 'описание'})`).join(', ');
+  if (match.kind !== 'keyword') {
     const exclusion = match.exclusion;
     const note = exclusion ? `<br>Сходство с исключаемой темой «${escape(exclusion.topic)}» ${exclusion.score.toFixed(3)}. Допуск между оценками ${exclusion.margin.toFixed(3)}.` : '';
-    return `<li>${name}по смыслу<br>Тема: ${escape(match.topic)}<br>Косинусное сходство ${match.score.toFixed(3)}, порог ${match.threshold.toFixed(3)}. Модель ${escape(match.engine)}.${note}</li>`;
+    const words = match.kind === 'hybrid' ? `<br>Совпали слова: ${hits}.` : '';
+    return `<li>${name}${ruleKinds[match.kind]}<br>Тема: ${escape(match.topic)}<br>Косинусное сходство ${match.score.toFixed(3)}, порог ${match.threshold.toFixed(3)}. Модель ${escape(match.engine)}.${words}${note}</li>`;
   }
-  const hits = match.hits.map(hit => `«${escape(hit.text)}» (${hit.field === 'title' ? 'заголовок' : 'описание'})`).join(', ');
   return `<li>${name}по словам<br>${hits}<br>${match.mode === 'all' ? 'Все слова' : 'Любое слово'} · совпало ${match.hit_count} из ${match.term_count}. ${escape(match.engine)}.</li>`;
 }
 
@@ -216,9 +250,9 @@ async function renderRules(ticket) {
   if (ticket !== epoch) return;
   ruleRows = list;
   const cards = list.map(rule => `<article class="panel card">
-    <div class="row"><span class="badge ${rule.kind}">${rule.kind === 'keyword' ? 'По словам' : 'По смыслу'}</span>${rule.enabled ? '' : '<span class="badge off">Отключён</span>'}</div>
+    <div class="row"><span class="badge ${rule.kind}">${ruleKinds[rule.kind]}</span>${rule.enabled ? '' : '<span class="badge off">Отключён</span>'}</div>
     <h2>${escape(rule.title)}</h2><p>${escape(rule.kind === 'keyword' ? rule.terms.join(', ') : rule.topic)}</p>
-    <small>${rule.kind === 'keyword' ? (rule.mode === 'all' ? 'Совпадают все' : 'Совпадает любое') : `Порог ${rule.threshold.toFixed(2)}`}${rule.exclude_topic ? ` · похожая тема для исключения: ${escape(rule.exclude_topic)}` : ''}${rule.excludes.length ? ` · исключить слова: ${escape(rule.excludes.join(', '))}` : ''}</small>
+    <small>${rule.kind === 'hybrid' ? `Слова (${rule.mode === 'all' ? 'все' : 'любое'}): ${escape(rule.terms.join(', '))} · ` : ''}${rule.kind === 'keyword' ? (rule.mode === 'all' ? 'Совпадают все' : 'Совпадает любое') : `Порог ${rule.threshold.toFixed(2)}`}${rule.exclude_topic ? ` · похожая тема для исключения: ${escape(rule.exclude_topic)}` : ''}${rule.excludes.length ? ` · исключить слова: ${escape(rule.excludes.join(', '))}` : ''}</small>
     <div class="row"><button class="secondary" data-action="edit-rule" data-id="${rule.id}">Изменить</button><button class="secondary" data-action="toggle-rule" data-id="${rule.id}">${rule.enabled ? 'Отключить' : 'Включить'}</button><button class="danger" data-action="delete-rule" data-id="${rule.id}">Удалить</button></div>
   </article>`).join('');
   content.innerHTML = `<div class="stack">${cards || '<div class="panel empty"><h2>Пока нет фильтров</h2><p>Попробуйте готовый пример.</p><div class="row"><button class="secondary" data-action="example-keyword">По словам</button><button class="secondary" data-action="example-semantic">По смыслу</button></div></div>'}</div>`;
@@ -241,7 +275,7 @@ function sourceCard(source, active) {
     <h2>${escape(source.title)}</h2>${source.url ? `<p class="source-url">${escape(source.url)}</p>` : ''}
     ${source.error ? `<p class="error">${escape(source.error)}</p>` : ''}
     ${titles ? `<details class="explain" ${active ? 'open' : ''}><summary>${source.error || source.entries === 0 ? 'Последние сохранённые заголовки' : 'Последние заголовки'}</summary><ul class="source-titles">${titles}</ul><button class="secondary" data-action="new-rule" data-id="${source.id}">Добавить фильтр</button></details>` : ''}
-    <div class="row between source-detail"><small>${source.checked ? `Проверено ${escape(when(source.checked))}` : ''}</small><div class="row"><button class="secondary" data-action="source-feed" data-id="${source.id}">Показать в ленте</button>${source.kind === 'external' ? `<button class="secondary" data-action="refresh-source" data-id="${source.id}">Проверить</button>` : ''}<button class="danger" data-action="remove-source" data-id="${source.id}">Отписаться</button></div></div>
+    <div class="row between source-detail"><small>${source.succeeded ? `Последняя успешная проверка ${escape(when(source.succeeded))}` : ''}</small><div class="row"><button class="secondary" data-action="source-feed" data-id="${source.id}">Показать в ленте</button>${source.kind === 'external' ? `<button class="secondary" data-action="refresh-source" data-id="${source.id}">Проверить</button>` : ''}<button class="danger" data-action="remove-source" data-id="${source.id}">Отписаться</button></div></div>
   </article>`;
 }
 
@@ -289,10 +323,12 @@ async function renderTest(ticket, publication) {
 }
 
 function showFields() {
-  const semantic = ruleForm.elements.kind.value === 'semantic';
-  $('keyword-fields').hidden = semantic;
+  const kind = ruleForm.elements.kind.value;
+  const keyword = kind !== 'semantic';
+  const semantic = kind !== 'keyword';
+  $('keyword-fields').hidden = !keyword;
   $('semantic-fields').hidden = !semantic;
-  ruleForm.elements.terms.required = !semantic;
+  ruleForm.elements.terms.required = keyword;
   ruleForm.elements.topic.required = semantic;
   $('threshold-value').textContent = Number(ruleForm.elements.threshold.value).toFixed(2);
 }
@@ -302,6 +338,7 @@ function openRule(rule = {}, edit = false, sourceId = null) {
   editing = edit ? rule.id : null;
   $('rule-title').textContent = edit ? 'Изменить фильтр' : 'Новый фильтр';
   ruleForm.reset();
+  clearFieldError(ruleForm);
   for (const [field, value] of Object.entries(rule)) {
     const input = ruleForm.elements[field];
     if (!input) continue;
@@ -329,9 +366,11 @@ function splitTerms(text) {
 
 function rulePayload() {
   const fields = ruleForm.elements;
-  return {title: fields.title.value, kind: fields.kind.value, terms: splitTerms(fields.terms.value),
-    excludes: splitTerms(fields.excludes.value), mode: fields.mode.value, topic: fields.topic.value,
-    exclude_topic: fields.exclude_topic.value, threshold: Number(fields.threshold.value), enabled: fields.enabled.checked};
+  const kind = fields.kind.value;
+  return {title: fields.title.value, kind, terms: kind === 'semantic' ? [] : splitTerms(fields.terms.value),
+    excludes: splitTerms(fields.excludes.value), mode: fields.mode.value, topic: kind === 'keyword' ? '' : fields.topic.value,
+    exclude_topic: kind === 'keyword' ? '' : fields.exclude_topic.value,
+    threshold: Number(fields.threshold.value), enabled: fields.enabled.checked};
 }
 
 function previewStatus(message, failed = false) {
@@ -371,13 +410,14 @@ function previewGroup(title, articles) {
 previewButton.addEventListener('click', async () => {
   const payload = rulePayload();
   clearPreview();
+  clearFieldError(ruleForm);
   const version = previewVersion;
   previewButton.disabled = true;
   previewStatus('Проверяем последние новости…');
   try {
     const result = await api('rules/preview', 'POST', {...payload, title: 'Предпросмотр', source_id: Number(previewSource.value) || null});
     if (!dialog.open || version !== previewVersion) return;
-    if (payload.kind === 'semantic' && result.semantic !== 'ready') {
+    if (payload.kind !== 'keyword' && result.semantic !== 'ready') {
       previewStatus(result.semantic === 'loading' ? 'Модель ещё загружается. Повторите проверку чуть позже.' : 'Семантическая модель недоступна.');
     } else if (!result.checked) {
       previewStatus('Пока нет статей для проверки. Добавьте RSS или опубликуйте статью в тестовом канале.');
@@ -386,7 +426,12 @@ previewButton.addEventListener('click', async () => {
       $('preview-results').innerHTML = previewGroup('Примеры совпадений', result.accepted) + previewGroup('Примеры отсеянных новостей', result.rejected);
     }
   } catch (error) {
-    if (dialog.open && version === previewVersion) previewStatus(error.message, true);
+    if (dialog.open && version === previewVersion) {
+      if (error.field) {
+        previewStatus('');
+        showFormError(ruleForm, $('rule-error'), error);
+      } else previewStatus(error.message, true);
+    }
   } finally {
     if (version === previewVersion) previewButton.disabled = false;
   }
@@ -409,6 +454,8 @@ $('logout').addEventListener('click', event => busy(event.currentTarget, async (
 
 ruleForm.addEventListener('input', event => {
   showFields();
+  clearFieldError(ruleForm);
+  formError($('rule-error'));
   if (!['title', 'enabled'].includes(event.target.name) && $('preview-status').textContent) {
     clearPreview('Настройки изменились. Проверьте фильтр снова.');
   }
@@ -421,7 +468,7 @@ ruleForm.addEventListener('submit', event => {
       dialog.close();
       notify('Фильтр сохранён.');
       await showView(view, view === 'feed' ? feedSelection : {});
-    } catch (error) { formError($('rule-error'), error); }
+    } catch (error) { showFormError(ruleForm, $('rule-error'), error); }
   });
 });
 
@@ -437,6 +484,7 @@ content.addEventListener('submit', event => {
     const ticket = epoch;
     const errorBox = form.querySelector('.error');
     formError(errorBox);
+    clearFieldError(form);
     if (!post) button.textContent = 'Проверяем канал…';
     try {
       const result = await api(post ? 'test-channel/posts' : 'sources', 'POST', Object.fromEntries(new FormData(form)));
@@ -446,7 +494,7 @@ content.addEventListener('submit', event => {
         notifySource(result);
         await showView('sources', {sourceId: result.id});
       }
-    } catch (error) { formError(errorBox, error); }
+    } catch (error) { showFormError(form, errorBox, error); }
     finally { if (!post) button.textContent = 'Подписаться'; }
   });
 });

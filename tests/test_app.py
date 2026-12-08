@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from news.app import create_app
 from news.db import Database
 from news.engine import Semantics, matching_feed, preview_rule
-from news.feeds import make_rss, parse_feed
+from news.feeds import UnavailableFeed, make_rss, parse_feed
 
 
 EXTERNAL = b'''<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
@@ -54,7 +54,7 @@ class Acceptance(unittest.TestCase):
                 return payload, url, {'ETag': etag}
             if url == 'https://example.org/empty':
                 return b'<rss version="2.0"><channel><title>Empty RSS</title></channel></rss>', url, {}
-            raise ValueError('Канал недоступен.')
+            return b'<html><title>Not a feed</title></html>', url, {}
 
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'NEWS_SEMANTIC': '0'}), patch(
             'news.feeds.download', side_effect=sample_download
@@ -124,7 +124,8 @@ class Acceptance(unittest.TestCase):
                 empty = first.post('/api/sources', json={'url': 'https://example.org/empty'}).json()
                 self.assertEqual((empty['entries'], empty['error']), (0, None))
                 broken = first.post('/api/sources', json={'url': 'https://example.org/broken'})
-                self.assertTrue(broken.json()['error'])
+                self.assertEqual(broken.status_code, 422)
+                self.assertEqual(broken.json()['detail'][0]['loc'], ['body', 'url'])
                 checked = first.post(f'/api/sources/{source_id}/refresh').json()
                 self.assertEqual((checked['entries'], checked['articles']), (2, 2))
                 preview = next(row for row in first.get('/api/sources?preview=true').json() if row['id'] == source_id)
@@ -152,7 +153,117 @@ class Acceptance(unittest.TestCase):
                     time.sleep(.05)
                     titles = [item['title'] for item in feed(restarted)]
                 self.assertEqual(titles, ['New bicycle lane', 'New bicycle route'])
-                self.assertEqual(len(restarted.get('/api/sources').json()), 5)
+                self.assertEqual(len(restarted.get('/api/sources').json()), 4)
+
+    def test_rss_alias_archive_and_retry(self):
+        url = 'https://example.org/rss'
+        raw = b'<rss><channel><title>News</title><item><title>Daily update</title><description>Morning</description></item><item><title>Daily update</title><description>Evening</description></item></channel></rss>'
+        failing = False
+
+        async def sample_download(session, address, headers):
+            if failing or address == 'https://example.org/unavailable':
+                raise UnavailableFeed('Источник ответил HTTP 503.')
+            return raw, url, {}
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'NEWS_SEMANTIC': '0'}), patch(
+            'news.feeds.download', side_effect=sample_download
+        ):
+            app = create_app(root)
+            with TestClient(app) as client:
+                register(client, 'Читатель')
+                failed = client.post('/api/sources', json={'url': 'https://example.org/unavailable'})
+                self.assertEqual(failed.status_code, 503)
+                self.assertEqual(len(client.get('/api/sources').json()), 2)
+                first = client.post('/api/sources', json={'url': 'https://EXAMPLE.org:443/alias#feed'})
+                self.assertEqual(first.status_code, 201, first.text)
+                source = first.json()
+                source_id = source['id']
+                self.assertEqual((source['url'], source['articles'], source['entries']), (url, 2, 2))
+                direct = client.post('/api/sources', json={'url': url}).json()
+                self.assertEqual(direct['id'], source_id)
+                equivalent = client.post('/api/sources', json={'url': 'https://example.org/alias'}).json()
+                self.assertEqual(equivalent['id'], source_id)
+                self.assertEqual(len(client.get('/api/sources').json()), 3)
+                rule(client, terms=['daily update'])
+                original_ids = [item['id'] for item in feed(client, source_id=source_id)]
+                self.assertEqual(len(original_ids), 2)
+
+                failing = True
+                refresh = f'/api/sources/{source_id}/refresh'
+                stale = client.post(refresh).json()
+                self.assertIn('503', stale['error'])
+                self.assertEqual(stale['succeeded'], source['succeeded'])
+                self.assertGreater(app.state.aggregator.retry[source_id][1], time.monotonic())
+                self.assertEqual([item['id'] for item in feed(client, source_id=source_id)], original_ids)
+
+                failing = False
+                app.state.db.execute("UPDATE articles SET guid=title WHERE source_id=? AND body='Morning'", (source_id,))
+                recovered = client.post(refresh).json()
+                self.assertIsNone(recovered['error'])
+                self.assertNotIn(source_id, app.state.aggregator.retry)
+                self.assertEqual([item['id'] for item in feed(client, source_id=source_id)], original_ids)
+
+    def test_feed_revalidation(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'NEWS_SEMANTIC': '0'}):
+            with TestClient(create_app(root)) as client:
+                register(client, 'Анна')
+                self.assertEqual(rule(client, terms=['велосипед']).status_code, 201)
+                first = client.get('/api/feed')
+                cache = {'If-None-Match': first.headers['etag']}
+                self.assertEqual(first.headers['cache-control'], 'private, no-cache')
+                self.assertEqual(first.headers['vary'], 'Cookie')
+                with patch('news.app.matching_feed', side_effect=AssertionError('Лента не менялась')):
+                    self.assertEqual(client.get('/api/feed', headers=cache).status_code, 304)
+                client.post('/api/test-channel/posts', json={'title': 'Новый велосипед', 'body': 'Описание статьи.'})
+                changed = client.get('/api/feed', headers=cache)
+                self.assertEqual(changed.status_code, 200)
+                self.assertEqual(changed.json()['articles'][0]['title'], 'Новый велосипед')
+                self.assertNotEqual(changed.headers['etag'], first.headers['etag'])
+                self.assertEqual(rule(client, terms=['школа']).status_code, 201)
+                changed_rule = client.get('/api/feed', headers={'If-None-Match': changed.headers['etag']})
+                self.assertEqual(changed_rule.status_code, 200)
+                client.post('/api/logout')
+                register(client, 'Борис')
+                other_profile = client.get('/api/feed', headers={'If-None-Match': changed_rule.headers['etag']})
+                self.assertEqual(other_profile.status_code, 200)
+                self.assertEqual(other_profile.json()['articles'], [])
+
+    @unittest.skipUnless(Path('data/model/model_quantized.onnx').exists(), 'Сначала загрузите модель: python -m news.engine')
+    def test_hybrid_preview_validation_and_publication(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
+            'NEWS_OFFLINE': '1', 'NEWS_SEMANTIC': '1', 'NEWS_MODEL_DIR': str(Path('data/model').resolve()),
+        }):
+            app = create_app(root)
+            with TestClient(app) as client:
+                register(client, 'Редактор')
+                draft = {'title': 'Диагностика со снимками', 'kind': 'hybrid',
+                         'topic': 'Искусственный интеллект для диагностики болезней по медицинским снимкам',
+                         'terms': ['снимок'], 'mode': 'all'}
+                for changes, field in (({'terms': []}, 'terms'), ({'topic': '...'}, 'topic'),
+                                       ({'excludes': ['снимки']}, 'excludes')):
+                    for endpoint in ('/api/rules', '/api/rules/preview'):
+                        invalid = client.post(endpoint, json={**draft, **changes})
+                        self.assertEqual(invalid.status_code, 422)
+                        self.assertEqual(invalid.json()['detail'][0]['loc'], ['body', field])
+
+                deadline = time.monotonic() + 8
+                while app.state.semantic.status == 'loading' and time.monotonic() < deadline:
+                    time.sleep(.05)
+                self.assertEqual(app.state.semantic.status, 'ready')
+                preview = client.post('/api/rules/preview', json=draft).json()
+                self.assertEqual(preview['matched'], 1)
+                evidence = preview['accepted'][0]['evidence']
+                self.assertEqual(evidence['hits'][0]['text'], 'снимкам')
+                self.assertGreaterEqual(evidence['score'], .82)
+                self.assertEqual(preview['rejected'][0]['reason'], 'missing_words')
+                self.assertEqual(client.post('/api/rules', json=draft).status_code, 201)
+                matches = feed(client)
+                self.assertEqual([item['title'] for item in matches], ['Врачи испытали метод диагностики по снимкам'])
+                self.assertEqual(matches[0]['matches'][0]['kind'], 'hybrid')
+                result = client.post('/api/test-channel/posts', json={
+                    'title': 'Снимки Луны после посадки', 'body': 'Астрономы получили фотографии лунного кратера.',
+                })
+                self.assertEqual(result.json()['result'], 'no_match')
 
     def test_xml_and_syndicated_text(self):
         posts = [{'id': 1, 'source_id': 2, 'title': 'Чай & кофе', 'body': 'Показ <b>текста</b> и A & B',

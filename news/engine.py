@@ -59,6 +59,10 @@ def locate(terms, fields):
     return matches
 
 
+def model_directory(data_directory):
+    return Path(os.environ.get("NEWS_MODEL_DIR", data_directory / "model"))
+
+
 def prepare_model(directory):
     directory.mkdir(parents=True, exist_ok=True)
     files = {"tokenizer.json": "tokenizer.json", "model_quantized.onnx": "onnx/model_quantized.onnx"}
@@ -66,6 +70,8 @@ def prepare_model(directory):
         path = directory / name
         if path.is_file():
             continue
+        if os.environ.get("NEWS_OFFLINE") == "1":
+            raise FileNotFoundError(f"Нет файла модели {path}")
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
             temp = Path(output.name)
             try:
@@ -164,14 +170,16 @@ def assess_rule(rule, fields, vectors, passage):
     excluded = locate(rule["excludes"], fields)
     if excluded:
         return "excluded_words", {**evidence, "hits": excluded}
-    if rule["kind"] == "keyword":
+    if rule["kind"] in {"keyword", "hybrid"}:
         hits = locate(rule["terms"], fields)
         found = {hit["term"] for hit in hits}
-        evidence.update(hits=hits, mode=rule["mode"], hit_count=len(found), term_count=len(rule["terms"]),
-                        engine="Токены и леммы русского языка")
+        evidence.update(hits=hits, mode=rule["mode"], hit_count=len(found), term_count=len(rule["terms"]))
+        if rule["kind"] == "keyword":
+            evidence["engine"] = "Токены и леммы русского языка"
         if not found or (rule["mode"] == "all" and len(found) != len(rule["terms"])):
             return "missing_words", {**evidence, "missing": [term for term in rule["terms"] if term not in found]}
-        return None, evidence
+        if rule["kind"] == "keyword":
+            return None, evidence
     if not vectors:
         return "model_unavailable", evidence
     article_vector = vectors[passage]
@@ -190,8 +198,8 @@ def assess_rule(rule, fields, vectors, passage):
 def assess_articles(articles, rules, semantic):
     if not rules or not articles:
         return
-    topics = [rule for rule in rules if rule["kind"] == "semantic"]
-    needs_tokens = any(rule["kind"] == "keyword" or rule["excludes"] for rule in rules)
+    topics = [rule for rule in rules if rule["kind"] != "keyword"]
+    needs_tokens = any(rule["kind"] != "semantic" or rule["excludes"] for rule in rules)
     vectors = {}
     if topics and semantic.status == "ready":
         queries = [f"query: {topic}" for rule in topics
@@ -231,4 +239,4 @@ def preview_rule(articles, rule, semantic):
 
 
 if __name__ == "__main__":
-    prepare_model(Path(os.environ.get("NEWS_DATA", "data")) / "model")
+    prepare_model(model_directory(Path(os.environ.get("NEWS_DATA", "data"))))

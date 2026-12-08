@@ -100,6 +100,16 @@ def print_metrics(label, rows):
 
 def check_search(engine):
     groups = json.loads(Path(__file__).with_name('search_news.json').read_text(encoding='utf-8'))
+    compare_search(engine, groups, 'Пересказы открытых публикаций')
+
+    settings = json.loads(Path(__file__).with_name('topic_exclusions.json').read_text(encoding='utf-8'))
+    by_title = {group['title']: group for group in groups}
+    held_out = [{**by_title[group['title']], 'items': group['items']} for group in settings if group.get('items')]
+    compare_search(engine, held_out, 'Дополнительные публикации с теми же словами и темами')
+    check_topic_exclusions(engine, groups)
+
+
+def compare_search(engine, groups, label):
     results = []
     for group in groups:
         items = group['items']
@@ -109,24 +119,28 @@ def check_search(engine):
         query = f"query: {group['topic']}"
         passages = [article_input(item) for item in items]
         vectors = engine.embed([query, *passages])
-        results.extend((item, item['source'] in keyword_matches, float(vectors[query] @ vectors[passage]))
+        hybrid = {**rule, 'kind': 'hybrid', 'topic': group['topic'], 'threshold': .82}
+        hybrid_matches = {item['source'] for item in matching_feed(items, [hybrid], engine)}
+        results.extend((item, item['source'] in keyword_matches, float(vectors[query] @ vectors[passage]),
+                        item['source'] in hybrid_matches)
                        for item, passage in zip(items, passages))
 
-    print(f'\n{len(results)} пересказов открытых публикаций, {len(groups)} темы')
-    print_metrics('По словам', [(item['relevant'], matched) for item, matched, _ in results])
+    print(f'\n{label}: {len(results)} материалов, {len(groups)} темы')
+    print_metrics('По словам', [(item['relevant'], matched) for item, matched, _, _ in results])
     for threshold in (.80, .82, .84):
         print_metrics(f'По смыслу, порог {threshold:.2f}',
-                      [(item['relevant'], passes_topic(score, threshold)) for item, _, score in results])
+                      [(item['relevant'], passes_topic(score, threshold)) for item, _, score, _ in results])
+    print_metrics('По смыслу и словам, порог 0.82',
+                  [(item['relevant'], hybrid) for item, _, _, hybrid in results])
 
-    semantic_only = next(((item, score) for item, matched, score in results
+    semantic_only = next(((item, score) for item, matched, score, _ in results
                           if item['relevant'] and not matched and passes_topic(score, .82)), None)
-    false_match = next(((item, score) for item, _, score in results
+    false_match = next(((item, score) for item, _, score, _ in results
                         if not item['relevant'] and passes_topic(score, .82) and not passes_topic(score, .84)), None)
     for label, example in [('Нашлось только по смыслу', semantic_only), ('Лишнее при пороге 0.82', false_match)]:
         if example:
             item, score = example
             print(f"{label}: {score:.3f} — {item['title']} ({item['source']})")
-    check_topic_exclusions(engine, groups)
 
 
 def check_topic_exclusions(engine, groups):
