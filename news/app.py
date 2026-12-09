@@ -96,7 +96,7 @@ def normalized_rule(data):
         blocked = [term for term in terms if locate(excludes, {"term": tokens(term)})]
         if blocked and (data.mode == "all" or len(blocked) == len(terms)):
             conflicts = ", ".join(f"«{term}»" for term in blocked)
-            raise invalid_field("excludes", f"Исключения блокируют совпадения по словам {conflicts}. Уточните условия фильтра.")
+            raise invalid_field("excludes", f"Исключения блокируют совпадения по словам {conflicts}. Уточните условия параметра.")
     exclude_topic = ""
     if data.kind != "keyword":
         if len(data.topic) < 3 or not tokens(data.topic):
@@ -330,7 +330,7 @@ def create_app(data_dir=None, interval=None):
         count = db.execute("""UPDATE rules SET title=?,kind=?,terms=?,excludes=?,mode=?,topic=?,threshold=?,enabled=?,exclude_topic=?
                               WHERE id=? AND user_id=?""", (*rule_values(data), rule_id, user["id"]))
         if not count:
-            raise HTTPException(404, "Фильтр не найден.")
+            raise HTTPException(404, "Параметр новостей не найден.")
         return {"id": rule_id}
 
     @app.delete("/api/rules/{rule_id}", status_code=204)
@@ -353,7 +353,7 @@ def create_app(data_dir=None, interval=None):
             active = active_rules(conn, user["id"])
             applied = active if rule_id is None else [rule for rule in active if rule["id"] == rule_id]
             if rule_id is not None and not applied:
-                raise HTTPException(404, "Фильтр недоступен в вашей ленте.")
+                raise HTTPException(404, "Параметр новостей недоступен в вашей ленте.")
             version = json.dumps([user["id"], article_id, rule_id, status, sources, active])
             etag = f'"{secret_hash(version)}"'
             headers = {"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Cookie"}
@@ -369,7 +369,7 @@ def create_app(data_dir=None, interval=None):
     @app.get("/api/test-channel")
     def test_channel(request: Request, user=Depends(get_user)):
         source = get_personal(user["id"])
-        return {"url": str(request.url_for("personal_rss", slug=source["url"])),
+        return {"source_id": source["id"], "url": str(request.url_for("personal_rss", slug=source["url"])),
                 "subscribed": is_subscribed(user["id"], source["id"]),
                 "posts": db.all("SELECT id,title,body,published FROM posts WHERE source_id=? ORDER BY id DESC LIMIT 30",
                                 (source["id"],))}

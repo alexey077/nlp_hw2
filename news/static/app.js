@@ -21,10 +21,10 @@ let feedSelection = {};
 let noticeTimer;
 
 const pages = {
-  feed: ['Ваша подборка', 'Лента', 'Новости из подписок, которые прошли ваши фильтры.'],
-  rules: ['Настройки ленты', 'Фильтры', 'Настройте темы, по которым новости попадают в ленту.'],
+  feed: ['Ваша подборка', 'Лента', 'Новости из подписок, подобранные по вашим параметрам.'],
+  rules: ['Настройки ленты', 'Параметры новостей', 'Настройте темы, по которым новости попадают в ленту.'],
   sources: ['Настройки ленты', 'Источники', 'Добавьте RSS или Atom. Новости проверяются автоматически.'],
-  test: ['Проверка фильтров', 'Тестовый канал', 'Опубликуйте статью в своём RSS и проверьте, как её обработает лента.'],
+  test: ['Проверка параметров', 'Тестовый канал', 'Опубликуйте статью в своём RSS и проверьте, как её обработает лента.'],
 };
 
 const examples = {
@@ -159,8 +159,8 @@ async function showView(name, {sourceId = null, ruleId = null, articleId = null,
   });
   const actions = {
     feed: '<button class="secondary" data-action="refresh">Обновить</button>',
-    rules: '<button class="primary" data-action="new-rule">Добавить фильтр</button>',
-    sources: '<button class="secondary" data-action="refresh">Проверить источники</button>',
+    rules: '<button class="primary" data-action="new-rule">Добавить параметр</button>',
+    sources: '<button class="secondary" data-action="refresh">Проверить подключение к источникам</button>',
     test: '',
   };
   $('page-actions').innerHTML = actions[name];
@@ -201,7 +201,7 @@ function articleCard(item) {
 
 function feedEmpty(feed, sources, {sourceId, articleId, ruleId}) {
   if (!feed.active_rules) {
-    return '<div class="empty panel"><h2>Для ленты нужен фильтр</h2><p>Выберите тему для новостей из подписок в разделе «Фильтры».</p><button class="secondary" data-view="rules">Открыть фильтры</button></div>';
+    return '<div class="empty panel"><h2>Лента пока пуста</h2><p>Добавьте параметр новостей, чтобы настроить подборку из подписок.</p><button class="secondary" data-view="rules">Открыть параметры новостей</button></div>';
   }
   if (articleId && !feed.scanned) {
     return '<div class="empty panel"><h2>Статья недоступна в этой ленте</h2></div>';
@@ -215,9 +215,9 @@ function feedEmpty(feed, sources, {sourceId, articleId, ruleId}) {
     return '<div class="empty panel" role="status"><h2>Семантическая модель загружается</h2><p>Лента обновится автоматически, когда модель будет готова.</p></div>';
   }
   if (feed.active_topics === feed.active_rules && feed.semantic === 'unavailable') {
-    return '<div class="empty panel"><h2>Семантическая модель недоступна</h2><p>Фильтры по словам работают без модели.</p><button class="secondary" data-view="rules">Открыть фильтры</button></div>';
+    return '<div class="empty panel"><h2>Семантическая модель недоступна</h2><p>Подбор новостей по словам работает без модели.</p><button class="secondary" data-view="rules">Открыть параметры новостей</button></div>';
   }
-  return `<div class="empty panel"><h2>${ruleId ? 'По этому фильтру пока нет новостей' : 'Фильтры пока не нашли совпадений'}</h2><p>Приложение проверило ${feed.scanned} статей.</p><div class="row"><button class="secondary" data-view="sources">Посмотреть заголовки</button><button class="secondary" data-view="rules">Открыть фильтры</button></div></div>`;
+  return `<div class="empty panel"><h2>${ruleId ? 'По этому параметру пока нет новостей' : 'По текущим параметрам пока нет новостей'}</h2><p>Приложение проверило ${feed.scanned} статей.</p><div class="row"><button class="secondary" data-view="sources">Посмотреть заголовки</button><button class="secondary" data-view="rules">Открыть параметры новостей</button></div></div>`;
 }
 
 function updateFeedSelect(select, items, selected) {
@@ -252,12 +252,13 @@ async function renderFeed(ticket, polling = false) {
     const opened = new Set([...content.querySelectorAll('details[open]')].map(node => node.dataset.article));
     const status = {ready: 'Готова', loading: 'Загружается', unavailable: 'Недоступна'}[feed.semantic];
     const items = feed.articles.map(articleCard).join('');
+    const failedSource = sources.find(source => source.error);
     content.innerHTML = `<div class="layout"><div class="stack">${items || feedEmpty(feed, sources, selection)}</div>
       <aside class="panel summary"><span class="live">Автообновление</span><h2>Лента сейчас</h2>
         ${articleId ? `<button class="secondary" data-action="source-feed" data-id="${sourceId}">Весь канал</button>` : ''}
-        <dl><div><dt>Источники</dt><dd>${sources.length}</dd></div><div><dt>Фильтры</dt><dd>${feed.active_rules}</dd></div><div><dt>В ленте</dt><dd>${feed.articles.length}</dd></div></dl>
+        <dl><div><dt>Источники</dt><dd>${sources.length}</dd></div><div><dt>Параметры новостей</dt><dd>${feed.active_rules}</dd></div><div><dt>В ленте</dt><dd>${feed.articles.length}</dd></div></dl>
         <small>Семантическая модель: ${status}</small>
-        ${sources.some(source => source.error) ? '<button class="secondary" data-view="sources">Проверить ошибки источников</button>' : ''}
+        ${failedSource ? `<button class="secondary" data-action="source-error" data-id="${failedSource.id}">Посмотреть ошибки подключения</button>` : ''}
       </aside></div>`;
     content.querySelectorAll('details').forEach(node => {
       node.open = opened.has(node.dataset.article) || (firstRender && Number(node.dataset.article) === articleId);
@@ -283,7 +284,7 @@ async function renderRules(ticket) {
     <small>${rule.kind === 'hybrid' ? `Слова (${rule.mode === 'all' ? 'все' : 'любое'}): ${escape(rule.terms.join(', '))} · ` : ''}${rule.kind === 'keyword' ? (rule.mode === 'all' ? 'Совпадают все' : 'Совпадает любое') : `Порог ${rule.threshold.toFixed(2)}`}${rule.exclude_topic ? ` · похожая тема для исключения: ${escape(rule.exclude_topic)}` : ''}${rule.excludes.length ? ` · исключить слова: ${escape(rule.excludes.join(', '))}` : ''}</small>
     <div class="row"><button class="secondary" data-action="edit-rule" data-id="${rule.id}">Изменить</button><button class="secondary" data-action="toggle-rule" data-id="${rule.id}">${rule.enabled ? 'Поставить на паузу' : 'Использовать в ленте'}</button><button class="danger" data-action="delete-rule" data-id="${rule.id}">Удалить</button></div>
   </article>`).join('');
-  content.innerHTML = `<div class="stack">${cards || '<div class="panel empty"><h2>Пока нет фильтров</h2><p>Попробуйте готовый пример.</p><div class="row"><button class="secondary" data-action="example-keyword">По словам</button><button class="secondary" data-action="example-semantic">По смыслу</button></div></div>'}</div>`;
+  content.innerHTML = `<div class="stack">${cards || '<div class="panel empty"><h2>Пока нет параметров новостей</h2><p>Попробуйте готовый пример.</p><div class="row"><button class="secondary" data-action="example-keyword">По словам</button><button class="secondary" data-action="example-semantic">По смыслу</button></div></div>'}</div>`;
 }
 
 function sourceStatus(source) {
@@ -325,9 +326,9 @@ function notifySource(source) {
 function publicationResult(publication) {
   if (!publication) return '';
   const descriptions = {
-    matched: 'В ленте по фильтрам: ' + (publication.filters ?? []).map(title => `«${title}»`).join(', ') + '.',
-    no_match: 'Ни один из ваших фильтров не сработал.',
-    no_rules: 'Добавьте фильтр, чтобы увидеть статью в ленте.',
+    matched: 'Статья подходит по параметрам ' + (publication.filters ?? []).map(title => `«${title}»`).join(', ') + '.',
+    no_match: 'Статья не подходит по текущим параметрам новостей.',
+    no_rules: 'Добавьте параметр новостей, чтобы увидеть статью в ленте.',
     unsubscribed: 'Подпишитесь на тестовый канал, чтобы увидеть его статьи в ленте.',
     not_indexed: 'Лента пока не получила статью из RSS.',
     semantic_loading: 'Семантическая модель загружается. Результат появится в ленте.',
@@ -345,10 +346,10 @@ async function renderTest(ticket, publication) {
     <label>Заголовок<input name="title" minlength="3" maxlength="300" required></label>
     <label>Текст<textarea name="body" rows="6" minlength="3" maxlength="8000" required></textarea></label>
     <p class="error" role="alert" hidden></p><div class="row"><button class="primary">Опубликовать</button><button type="button" class="secondary" data-action="fill-post">Заполнить примером</button></div></form>${publicationResult(publication)}</div>
-    ${posts ? `<section class="stack" id="test-publications" tabindex="-1" aria-labelledby="test-publications-title"><h2 id="test-publications-title">Публикации</h2>${posts}</section>` : ''}</div>
+    ${posts ? `<section class="stack" aria-labelledby="test-publications-title"><h2 id="test-publications-title">Публикации</h2>${posts}</section>` : ''}</div>
     <aside class="panel section-panel"><h2>Адрес RSS</h2><label>Ссылка<input class="rss-url" id="rss-url" value="${escape(data.url)}" readonly></label>
     <div class="row"><button class="secondary" data-action="copy-rss">Скопировать RSS-ссылку</button>
-    ${posts ? '<button class="secondary" data-action="show-publications">К публикациям</button>' : ''}</div>
+    ${posts && data.subscribed ? `<button class="secondary" data-action="source-feed" data-id="${data.source_id}">К публикациям</button>` : ''}</div>
     ${data.subscribed ? '<small>Канал есть в ваших подписках.</small>' : '<button class="primary" data-action="subscribe-personal">Подписаться на свой RSS</button>'}</aside></div>`;
 }
 
@@ -366,7 +367,7 @@ function showFields() {
 function openRule(rule = {}, edit = false) {
   const version = ++dialogVersion;
   editing = edit ? rule : null;
-  $('rule-title').textContent = edit ? 'Изменить фильтр' : 'Новый фильтр';
+  $('rule-title').textContent = edit ? 'Изменить параметр новостей' : 'Новый параметр новостей';
   ruleForm.reset();
   clearFieldError(ruleForm);
   for (const [field, value] of Object.entries(rule)) {
@@ -492,7 +493,7 @@ ruleForm.addEventListener('input', event => {
   clearFieldError(ruleForm);
   formError($('rule-error'));
   if (event.target.name !== 'title' && $('preview-status').textContent) {
-    clearPreview('Настройки изменились. Проверьте фильтр снова.');
+    clearPreview('Настройки изменились. Проверьте параметр снова.');
   }
 });
 ruleForm.addEventListener('submit', event => {
@@ -501,7 +502,7 @@ ruleForm.addEventListener('submit', event => {
     try {
       await api(editing ? `rules/${editing.id}` : 'rules', editing ? 'PUT' : 'POST', rulePayload());
       dialog.close();
-      notify('Фильтр сохранён.');
+      notify('Параметр новостей сохранён.');
       await showView(view, view === 'feed' ? feedSelection : {});
     } catch (error) { showFormError(ruleForm, $('rule-error'), error); }
   });
@@ -549,6 +550,7 @@ document.addEventListener('click', event => {
   if (action === 'source-feed') {
     return showView('feed', {sourceId: Number(id), articleId: Number(button.dataset.article) || null});
   }
+  if (action === 'source-error') return showView('sources', {sourceId: Number(id)});
   if (action === 'fill-post') {
     $('post-form').elements.title.value = 'Велосипедисты получили новую дорожку';
     $('post-form').elements.body.value = 'У парка открыли безопасный веломаршрут. Он соединяет набережную и жилой квартал.';
@@ -558,7 +560,7 @@ document.addEventListener('click', event => {
     const ticket = epoch;
     if (action === 'toggle-rule' && rule) await api(`rules/${id}`, 'PUT', {...rule, enabled: !rule.enabled});
     if (action === 'delete-rule') {
-      if (!confirm('Удалить этот фильтр?')) return;
+      if (!confirm('Удалить этот параметр новостей?')) return;
       await api(`rules/${id}`, 'DELETE');
     }
     if (action === 'remove-source') await api(`sources/${id}`, 'DELETE');
@@ -574,16 +576,10 @@ document.addEventListener('click', event => {
         if (ticket === epoch) notifySource(source);
       } else {
         await api('refresh', 'POST');
-        if (ticket === epoch) notify('Источники проверены.');
+        if (ticket === epoch) notify('Проверка подключения завершена.');
       }
     }
     if (action === 'subscribe-personal') await api('sources', 'POST', {url: $('rss-url').value});
-    if (action === 'show-publications') {
-      const posts = $('test-publications');
-      posts.focus({preventScroll: true});
-      posts.scrollIntoView();
-      return;
-    }
     if (action === 'copy-rss') {
       const input = $('rss-url');
       try {

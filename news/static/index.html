@@ -14,7 +14,7 @@
       <button class="brand" data-view="feed" aria-label="Сводка, лента"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Сводка</button>
       <nav id="navigation" aria-label="Разделы" hidden>
         <button data-view="feed">Лента</button>
-        <button data-view="rules">Фильтры</button>
+        <button data-view="rules">Параметры новостей</button>
         <button data-view="sources">Источники</button>
         <button data-view="test">Тестовый канал</button>
       </nav>
@@ -27,7 +27,7 @@
         <span class="eyebrow">RSS-ридер</span>
         <h1>Новости по вашим правилам</h1>
         <p>Подпишитесь на источники, выберите темы и узнавайте, почему каждая новость попала в ленту.</p>
-        <div class="welcome-rule" aria-hidden="true"><span>Фильтр по смыслу</span><strong>Технологии в медицине</strong><span>Алгоритм помогает врачам читать снимки</span></div>
+        <div class="welcome-rule" aria-hidden="true"><span>Подбор по смыслу</span><strong>Технологии в медицине</strong><span>Алгоритм помогает врачам читать снимки</span></div>
       </div>
       <div class="panel auth">
         <div class="switch" aria-label="Доступ к профилю"><button type="button" data-auth="login">Войти</button><button type="button" data-auth="register" class="current">Создать профиль</button></div>
@@ -43,8 +43,8 @@
     </section>
     <section id="workspace" hidden>
       <div class="heading"><div><div class="eyebrow" id="section-label">Ваша подборка</div><h1 id="page-title">Лента</h1><p id="page-description"></p></div><div id="page-actions"></div></div>
-      <div class="feed-controls" id="feed-controls" role="group" aria-label="Фильтрация новостей" hidden>
-        <label>Фильтр<select id="feed-rule"><option value="">Все фильтры</option></select></label>
+      <div class="feed-controls" id="feed-controls" role="group" aria-label="Подбор новостей" hidden>
+        <label>Параметр новостей<select id="feed-rule"><option value="">Все параметры</option></select></label>
         <label>Источник<select id="feed-source"><option value="">Все источники</option></select></label>
       </div>
       <div id="content"></div>
@@ -53,7 +53,7 @@
   <div id="notice" class="notice" role="status" hidden></div>
   <dialog id="rule-dialog">
     <form id="rule-form">
-      <div class="dialog-heading"><h2 id="rule-title">Новый фильтр</h2><button type="button" class="close quiet" aria-label="Закрыть">×</button></div>
+      <div class="dialog-heading"><h2 id="rule-title">Новый параметр новостей</h2><button type="button" class="close quiet" aria-label="Закрыть">×</button></div>
       <label>Название<input name="title" placeholder="Например, Городской транспорт" minlength="2" maxlength="70" required></label>
       <label>Способ поиска<select name="kind"><option value="keyword">По ключевым словам</option><option value="semantic">По смыслу</option><option value="hybrid">По смыслу и словам</option></select></label>
       <div id="keyword-fields" class="fields">
@@ -70,10 +70,10 @@
       </div>
       <label>Исключить слова и фразы <span class="optional">необязательно</span><input name="excludes" placeholder="Реклама, гороскоп"></label>
       <section class="rule-preview" aria-labelledby="preview-title">
-        <h3 id="preview-title">Предпросмотр фильтра</h3>
+        <h3 id="preview-title">Предпросмотр параметра</h3>
         <div class="row preview-controls">
           <label>Источник для проверки<select id="preview-source" name="source_id"><option value="">Все подписки</option></select></label>
-          <button type="button" id="preview-button" class="secondary">Проверить фильтр</button>
+          <button type="button" id="preview-button" class="secondary">Проверить параметр</button>
         </div>
         <p id="preview-status" role="status" hidden></p>
         <div id="preview-results"></div>

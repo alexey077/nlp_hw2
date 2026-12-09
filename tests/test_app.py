@@ -241,6 +241,9 @@ class Acceptance(unittest.TestCase):
                 post = client.post('/api/test-channel/posts', json={
                     'title': 'Школа открыла веломаршрут', 'body': 'Маршрут проходит вдоль парка.',
                 }).json()
+                personal = client.get('/api/test-channel').json()
+                self.assertEqual(personal['source_id'], post['source_id'])
+                self.assertTrue(personal['subscribed'])
                 overview = client.get('/api/feed')
                 self.assertEqual(overview.json()['rules'], [
                     {'id': transport, 'title': 'Транспорт'}, {'id': school, 'title': 'Школа'},
@@ -256,7 +259,7 @@ class Acceptance(unittest.TestCase):
                                  ['Школа открыла веломаршрут', 'Школы получили комплект для занятий робототехникой'])
                 self.assertEqual(client.get('/api/feed', params={'rule_id': school},
                                             headers={'If-None-Match': selected.headers['etag']}).status_code, 304)
-                from_channel = feed(client, rule_id=school, source_id=post['source_id'])
+                from_channel = feed(client, rule_id=school, source_id=personal['source_id'])
                 self.assertEqual([item['id'] for item in from_channel], [post['article_id']])
                 self.assertEqual([match['id'] for match in from_channel[0]['matches']], [school])
 
